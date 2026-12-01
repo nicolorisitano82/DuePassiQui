@@ -1,4 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { RADIUS_OPTIONS } from '../lib/config'
+import type { Radius } from '../lib/protocol'
 import { session, type Conv, type Msg } from '../lib/session'
 
 export function useSession() {
@@ -64,6 +66,26 @@ export function pendingElsewhere(convs: Record<string, Conv>, except: string | n
   return Object.values(convs).reduce(
     (n, c) => (c.pubkey === except ? n : n + (c.status === 'incoming' ? 1 : c.unread)),
     0,
+  )
+}
+
+/** Scelta della distanza: 1, 2, 5 o 10 km. */
+export function RadiusPicker({ value, onChange }: { value: Radius; onChange: (r: Radius) => void }) {
+  return (
+    <div className="radius" role="radiogroup" aria-label="Distanza">
+      {RADIUS_OPTIONS.map((r) => (
+        <button
+          key={r}
+          type="button"
+          role="radio"
+          aria-checked={value === r}
+          className={`chip ${value === r ? 'on' : ''}`}
+          onClick={() => onChange(r)}
+        >
+          {r} km
+        </button>
+      ))}
+    </div>
   )
 }
 

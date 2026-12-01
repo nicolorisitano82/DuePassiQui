@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { MAX_DESCRIPTION, MAX_NICK, MAX_TAGS, RADIUS_KM } from '../lib/config'
+import { MAX_DESCRIPTION, MAX_NICK, MAX_TAGS } from '../lib/config'
 import { session } from '../lib/session'
-import { useSession } from './common'
+import { RadiusPicker, useSession } from './common'
 
 const host = (u: string) => u.replace('wss://', '')
 
@@ -59,10 +59,18 @@ export function ProfileTab() {
       </section>
 
       <section className="card">
+        <h2>Distanza</h2>
+        <RadiusPicker value={st.radius} onChange={(r) => void session.setRadius(r)} />
+        <p className="muted small">
+          Cambia subito chi vedi e chi ti vede. Con chi ha scelto una distanza minore vale la sua.
+        </p>
+      </section>
+
+      <section className="card">
         <h2>Stato</h2>
         <dl className="kv">
           <dt>Visibilità</dt>
-          <dd>{st.status === 'online' ? `Visibile entro circa ${RADIUS_KM} km` : 'In avvio…'}</dd>
+          <dd>{st.status === 'online' ? `Visibile entro circa ${st.radius} km` : st.geoError ? 'Non visibile: posizione non disponibile' : 'In avvio…'}</dd>
           <dt>Relay funzionanti</dt>
           <dd>
             {net.healthy}/{net.checked}

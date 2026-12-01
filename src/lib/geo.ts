@@ -1,5 +1,5 @@
 import ngeohash from 'ngeohash'
-import { GEOHASH_PRECISION, RADIUS_KM } from './config'
+import { GEOHASH_PRECISION } from './config'
 
 export type Fix = { lat: number; lon: number; acc: number }
 
@@ -20,15 +20,21 @@ function boxDistanceKm(a: Box, b: Box): number {
   return Math.hypot(dLat, dLon)
 }
 
+/** Distanza minima tra due celle geohash (0 se coincidono o si toccano). */
+export function cellDistanceKm(a: string, b: string): number {
+  return boxDistanceKm(ngeohash.decode_bbox(a) as Box, ngeohash.decode_bbox(b) as Box)
+}
+
 const areaCache = new Map<string, string[]>()
 
 /**
- * Celle da ascoltare: tutte quelle che hanno almeno un punto entro RADIUS_KM dalla propria cella.
- * Una cella a 6 caratteri è ~1.2 × 0.6 km all'equatore (più stretta in longitudine salendo di
- * latitudine): per 2 km servono ~50-70 celle. Il filtro lo applica il relay (#g), quindi
- * al telefono arrivano solo gli annunci della zona.
+ * Celle da ascoltare: tutte quelle (alla precisione indicata) che hanno almeno un punto entro
+ * `radiusKm` dalla propria. Una cella a 6 caratteri è ~1.2 × 0.6 km all'equatore, a 5 caratteri
+ * ~4.9 × 4.9 km (più strette in longitudine salendo di latitudine). Il filtro lo applica il relay
+ * (#g), quindi al telefono arrivano solo gli annunci della zona.
  */
-export function areaOf(cell: string, radiusKm = RADIUS_KM): string[] {
+export function areaOf(fullCell: string, radiusKm: number, precision = GEOHASH_PRECISION): string[] {
+  const cell = fullCell.slice(0, precision)
   const key = `${cell}:${radiusKm}`
   const cached = areaCache.get(key)
   if (cached) return cached

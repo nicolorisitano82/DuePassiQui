@@ -1,6 +1,6 @@
 # DuePassiQui
 
-PWA per incontrare persone vicine (raggio ~2 km). Anonima, senza server proprio, chat cifrate end-to-end.
+PWA per incontrare persone vicine (distanza a scelta: 1, 2, 5 o 10 km). Anonima, senza server proprio, chat cifrate end-to-end.
 
 ## Avvio
 
@@ -22,7 +22,8 @@ In sviluppo la sessione è raggiungibile dalla console come `window.duepassiqui`
 | Verifica relay | All'avvio ogni relay viene provato: quelli di presenza devono rimandare indietro un evento effimero, quelli inbox devono conservare e restituire un gift wrap. |
 | Relay di presenza | Scelti con rendezvous hashing sull'area (geohash a 4 caratteri, ~40 km): i primi 3 funzionanti. Tutti nella stessa città usano gli stessi relay senza coordinarsi. |
 | Relay inbox | Scelti con rendezvous hashing sulla chiave del destinatario, da un gruppo **disgiunto** da quello di presenza: chi vede la tua zona non vede con chi parli. |
-| Presenza | Evento effimero kind `20777`, tag `g` = geohash a 6 caratteri (~1.2 × 0.6 km), PoW 12 bit, ogni 20 s. Ascolto di tutte le celle con almeno un punto entro 2 km dalla propria (41–69 celle a seconda della latitudine, filtro `#g` sul relay). Nessuna distanza mostrata (anti-trilaterazione). |
+| Presenza | Evento effimero kind `20777` con due tag `g`: geohash a 6 caratteri (~1.2 × 0.6 km, la zona) e a 5 caratteri (~5 km, per chi cerca lontano). Contenuto con nickname, descrizione, interessi e distanza scelta `r`. PoW 12 bit, ogni 20 s. Nessuna distanza mostrata (anti-trilaterazione). |
+| Distanza | 1, 2, 5 o 10 km, scelta prima di attivarsi e modificabile dal Profilo. Visibilità reciproca: due persone si vedono solo entro la distanza minore tra le due scelte. Fino a 2 km si ascoltano celle da ~1 km, oltre celle da ~5 km (15–69 celle per richiesta); la distanza esatta tra le celle si filtra sul telefono. |
 | Uscita | Annuncio `gone` alla disattivazione e alla chiusura della scheda. |
 | Chat | NIP-17 (kind 14 dentro seal + gift wrap NIP-59, cifratura NIP-44). Contenuti accettati solo dopo "Accetta". |
 | Consegna | Ogni messaggio ha un `mid`: chi riceve risponde `ack`, chi invia ritenta dopo 15 s (max 3 tentativi), poi mostra "Riprova". I doppioni vengono scartati. |

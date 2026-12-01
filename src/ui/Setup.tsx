@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { MAX_DESCRIPTION, MAX_NICK, MAX_TAGS, MIN_NICK, RADIUS_KM } from '../lib/config'
+import { MAX_DESCRIPTION, MAX_NICK, MAX_TAGS, MIN_NICK } from '../lib/config'
 import { isValidNick } from '../lib/protocol'
 import { session } from '../lib/session'
-import { useSession } from './common'
+import { RadiusPicker, useSession } from './common'
 
 export function Setup() {
   const st = useSession()
@@ -70,6 +70,15 @@ export function Setup() {
         </label>
         {tagList.length > MAX_TAGS && <p className="warn">Verranno usati solo i primi {MAX_TAGS}.</p>}
 
+        <div className="field">
+          <span>Distanza</span>
+          <RadiusPicker value={st.radius} onChange={(r) => void session.setRadius(r)} />
+          <small className="muted">
+            Vedi e sei visto entro questa distanza. Con chi ha scelto una distanza minore vale la sua: nessuno ti
+            vede da più lontano di quanto hai scelto.
+          </small>
+        </div>
+
         <details className="advanced">
           <summary>Avanzate: relay di comunità</summary>
           <p className="muted">
@@ -96,7 +105,7 @@ export function Setup() {
             l'app riprendi da dove eri. Puoi disattivare il salvataggio nel Profilo.
           </li>
           <li>
-            Vedi chi è disponibile entro circa {RADIUS_KM} km. Esce solo la tua <b>zona</b> (cella di circa 1 km),
+            Vedi chi è disponibile entro circa {st.radius} km. Esce solo la tua <b>zona</b> (cella di circa 1 km),
             mai la posizione precisa, e nessuna distanza viene
             mostrata agli altri.
           </li>

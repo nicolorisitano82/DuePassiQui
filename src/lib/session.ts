@@ -16,11 +16,13 @@ import {
   PRESENCE_INTERVAL_MS,
   PRESENCE_POOL,
   RELAY_AREA_PRECISION,
+  DEFAULT_RADIUS_KM,
+  listenPrecision,
   RELAYS_PER_ROLE,
   RESUME_AFTER_HIDDEN_MS,
 } from './config'
 import { deleteUploaded, downloadDecrypt, isAllowedBlobUrl, uploadEncrypted, type Uploaded } from './blossom'
-import { areaOf, cellOf, preciseFix, watchFix, type Fix } from './geo'
+import { areaOf, cellDistanceKm, cellOf, preciseFix, watchFix, type Fix } from './geo'
 import { compressPhoto, preparePhoto } from './image'
 import { prepareVideo, probeVideo } from './video'
 import {
@@ -30,9 +32,11 @@ import {
   leaveContent,
   parsePresence,
   presenceContent,
+  isRadius,
   isValidNick,
   isVideoMime,
   type ContentPayload,
+  type Radius,
   type ViewTimer,
   type Payload,
   type Presence,
@@ -99,6 +103,7 @@ export type State = {
   convs: Record<string, Conv>
   blocked: string[]
   remember: boolean // salva chiave e chat nel browser per riprenderle dopo la chiusura
+  radius: Radius // distanza scelta (km); visibilità reciproca entro il minimo tra le due scelte
   geoError: string | null // posizione non disponibile: niente presenza in zona, ma le chat funzionano
   savedChats: number // chat salvate in attesa di essere riprese (schermata iniziale)
 }
@@ -106,7 +111,9 @@ export type State = {
 const EMPTY_NET: Net = { checked: 0, healthy: 0, presence: [], listen: [], inbox: [] }
 const PREFS_KEY = 'duepassiqui.prefs'
 
-function loadPrefs(): { profile: Profile; extraRelays: string[]; remember: boolean } {
+type Prefs = { profile: Profile; extraRelays: string[]; remember: boolean; radius: Radius }
+
+function loadPrefs(): Prefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY) ?? localStorage.getItem('locate.prefs.v2') // vecchio nome dell'app
     if (raw) {
@@ -119,17 +126,18 @@ function loadPrefs(): { profile: Profile; extraRelays: string[]; remember: boole
         }),
         extraRelays: Array.isArray(p.extraRelays) ? p.extraRelays : [],
         remember: p.remember !== false,
+        radius: isRadius(p.radius) ? p.radius : DEFAULT_RADIUS_KM,
       }
     }
   } catch {
     /* storage non disponibile: si usano i default */
   }
-  return { profile: { nick: '', description: '', tags: [] }, extraRelays: [], remember: true }
+  return { profile: { nick: '', description: '', tags: [] }, extraRelays: [], remember: true, radius: DEFAULT_RADIUS_KM }
 }
 
-function savePrefs(profile: Profile, extraRelays: string[], remember: boolean) {
+function savePrefs(p: Prefs) {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ profile, extraRelays, remember }))
+    localStorage.setItem(PREFS_KEY, JSON.stringify(p))
   } catch {
     /* ignora */
   }
@@ -214,6 +222,7 @@ class Session {
       convs: {},
       blocked: [],
       remember: prefs.remember,
+      radius: prefs.radius,
       geoError: null,
       savedChats: prefs.remember ? savedChatCount() : 0,
     }
@@ -258,7 +267,7 @@ class Session {
   /** Attiva/disattiva il salvataggio delle chat su questo dispositivo. */
   setRemember(remember: boolean) {
     this.set({ remember })
-    savePrefs(this.state.profile, this.state.extraRelays, remember)
+    savePrefs(this.prefs())
     if (remember) this.saveNow()
     else {
       clearSession()
@@ -272,10 +281,40 @@ class Session {
   }
 
   // --- impostazioni ---
+  private prefs(): Prefs {
+    const { profile, extraRelays, remember, radius } = this.state
+    return { profile, extraRelays, remember, radius }
+  }
+
+  /**
+   * Cambia la distanza. Da attivi: nuove celle e relay da ascoltare, nuovo annuncio subito,
+   * via dalla lista chi ora è fuori distanza.
+   */
+  async setRadius(radius: Radius) {
+    if (!isRadius(radius) || radius === this.state.radius) return
+    this.set({ radius })
+    savePrefs(this.prefs())
+    const cell = this.state.cell
+    if (!this.pool || !cell) return
+    const epoch = this.epoch
+    const { presence, listen } = await this.presenceRelaysFor(cell)
+    if (epoch !== this.epoch) return
+    const peers = Object.fromEntries(Object.entries(this.state.peers).filter(([, p]) => this.inRange(p)))
+    this.set({ peers, net: { ...this.state.net, presence, listen } })
+    this.subscribePresence()
+    this.publishPresence()
+  }
+
+  /** Visibilità reciproca: entro la distanza minore tra la mia scelta e la sua. */
+  private inRange(p: Presence): boolean {
+    if (!this.state.cell) return false
+    return cellDistanceKm(this.state.cell, p.cell) <= Math.min(this.state.radius, p.radius)
+  }
+
   setProfile(p: Profile) {
     const profile = cleanProfile(p)
     this.set({ profile })
-    savePrefs(profile, this.state.extraRelays, this.state.remember)
+    savePrefs(this.prefs())
   }
 
   /**
@@ -296,7 +335,7 @@ class Session {
   setExtraRelays(relays: string[]) {
     const list = uniq(relays.map((r) => r.trim()).filter((r) => /^wss:\/\/[^\s]+$/.test(r)))
     this.set({ extraRelays: list })
-    savePrefs(this.state.profile, list, this.state.remember)
+    savePrefs(this.prefs())
   }
 
   // --- ciclo di vita ---
@@ -492,7 +531,7 @@ class Session {
     const extra = this.state.extraRelays
     const presence = uniq([...(await pickRelays(area(cell), PRESENCE_POOL, this.healthy, RELAYS_PER_ROLE)), ...extra])
     // Le 9 celle ascoltate possono cadere in aree diverse (bordo città): si ascoltano i relay di tutte.
-    const areas = uniq(areaOf(cell).map(area))
+    const areas = uniq(areaOf(cell, this.state.radius, listenPrecision(this.state.radius)).map(area))
     const lists = await Promise.all(areas.map((a) => pickRelays(a, PRESENCE_POOL, this.healthy, RELAYS_PER_ROLE)))
     const listen = uniq([...lists.flat(), ...extra])
     return { presence, listen }
@@ -514,7 +553,11 @@ class Session {
     this.presenceSub?.close()
     this.presenceSub = this.pool.subscribe(
       this.state.net.listen,
-      { kinds: [KIND_PRESENCE], '#g': areaOf(this.state.cell), '#t': [APP_TAG] },
+      {
+        kinds: [KIND_PRESENCE],
+        '#g': areaOf(this.state.cell, this.state.radius, listenPrecision(this.state.radius)),
+        '#t': [APP_TAG],
+      },
       { onevent: (ev) => this.onPresence(ev) },
     )
   }
@@ -529,11 +572,12 @@ class Session {
         pubkey: this.pk,
         created_at: now,
         tags: [
-          ['g', this.state.cell],
+          ['g', this.state.cell], // zona ~1 km: per chi cerca entro 1-2 km
+          ['g', this.state.cell.slice(0, 5)], // zona ~5 km: per chi cerca entro 5-10 km
           ['t', APP_TAG],
           ['expiration', String(now + Math.ceil(PEER_TTL_MS / 1000))],
         ],
-        content: leave ? leaveContent() : presenceContent(this.state.profile),
+        content: leave ? leaveContent() : presenceContent(this.state.profile, this.state.radius),
       },
       POW_DIFFICULTY,
     )
@@ -562,6 +606,15 @@ class Session {
     }
     if ((this.leftAt.get(p.pubkey) ?? 0) >= p.at) return // annuncio ripetuto dopo l'uscita
     const prev = this.state.peers[p.pubkey]
+    if (!this.inRange(p)) {
+      // Fuori distanza (per me o per lei/lui): non compare, e sparisce se c'era.
+      if (prev) {
+        const peers = { ...this.state.peers }
+        delete peers[p.pubkey]
+        this.set({ peers })
+      }
+      return
+    }
     if (prev && prev.at >= p.at) return
     this.set({ peers: { ...this.state.peers, [p.pubkey]: p } })
     // Nuovo arrivato: ci annunciamo subito, così ci vede senza aspettare il prossimo giro.
@@ -571,7 +624,8 @@ class Session {
   private prunePeers() {
     const now = Date.now()
     const peers = Object.fromEntries(
-      Object.entries(this.state.peers).filter(([, p]) => now - p.at < PEER_TTL_MS),
+      // Annuncio scaduto, oppure fuori distanza dopo uno spostamento.
+      Object.entries(this.state.peers).filter(([, p]) => now - p.at < PEER_TTL_MS && this.inRange(p)),
     )
     if (Object.keys(peers).length !== Object.keys(this.state.peers).length) this.set({ peers })
   }

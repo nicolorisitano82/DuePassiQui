@@ -13,6 +13,9 @@ import {
   MIN_NICK,
   POW_DIFFICULTY,
   PRESENCE_MAX_AGE_S,
+  DEFAULT_RADIUS_KM,
+  GEOHASH_PRECISION,
+  RADIUS_OPTIONS,
   VIEW_TIMERS,
 } from './config'
 
@@ -20,10 +23,14 @@ import {
 
 export type Profile = { nick: string; description: string; tags: string[] }
 
-export type Presence = Profile & { pubkey: string; cell: string; at: number }
+export type Presence = Profile & { pubkey: string; cell: string; at: number; radius: number }
 
-export function presenceContent(p: Profile): string {
-  return JSON.stringify({ app: APP_TAG, n: p.nick, d: p.description, t: p.tags })
+export type Radius = (typeof RADIUS_OPTIONS)[number]
+export const isRadius = (x: unknown): x is Radius => (RADIUS_OPTIONS as readonly unknown[]).includes(x)
+
+/** `r`: distanza scelta (km). Serve a chi riceve per applicare la visibilità reciproca. */
+export function presenceContent(p: Profile, radius: Radius): string {
+  return JSON.stringify({ app: APP_TAG, n: p.nick, d: p.description, t: p.tags, r: radius })
 }
 
 /** Nickname: niente caratteri di controllo o invisibili, spazi compressi. */
@@ -64,15 +71,17 @@ export function parsePresence(ev: NostrEvent, nowSec: number): Presence | Leave 
   if (getPow(ev.id) < POW_DIFFICULTY) return null
   if (nowSec - ev.created_at > PRESENCE_MAX_AGE_S || ev.created_at - nowSec > 30) return null
   if (!ev.tags.some((t) => t[0] === 't' && t[1] === APP_TAG)) return null
-  const cell = ev.tags.find((t) => t[0] === 'g')?.[1]
-  if (!cell) return null
+  // Più tag `g` (cella da ~1 km e da ~5 km, per chi cerca lontano): la zona è quella più precisa.
+  const cell = ev.tags.find((t) => t[0] === 'g' && t[1]?.length === GEOHASH_PRECISION)?.[1]
+  if (!cell || !/^[0-9b-hjkmnp-z]+$/.test(cell)) return null
   try {
     const c = JSON.parse(ev.content)
     if (c?.app === APP_TAG && c.gone === true) return { gone: true, pubkey: ev.pubkey, at: ev.created_at * 1000 }
     if (c?.app !== APP_TAG || typeof c.d !== 'string' || typeof c.n !== 'string') return null
     const prof = cleanProfile({ nick: c.n, description: c.d, tags: strList(c.t) })
     if (!prof.description || !isValidNick(prof.nick)) return null
-    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000 }
+    const radius = isRadius(c.r) ? c.r : DEFAULT_RADIUS_KM
+    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000, radius }
   } catch {
     return null
   }

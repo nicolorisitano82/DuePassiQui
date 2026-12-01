@@ -272,3 +272,5 @@ section > .card + .card { margin-top: 10px; }
 .toggle { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 4px; cursor: pointer; }
 .toggle input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--accent); flex-shrink: 0; }
 .toggle > span { display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.radius { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }

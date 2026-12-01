@@ -48,7 +48,7 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
             <p>
               {Object.keys(st.peers).length > 0
                 ? 'Tutte le persone in zona sono già nelle tue chat.'
-                : 'Nessuno disponibile nel raggio di circa 2 km, per ora.'}
+                : `Nessuno disponibile entro circa ${st.radius} km, per ora.`}
             </p>
             <p className="muted small">Gli annunci si aggiornano ogni 20 secondi. Resta con l'app aperta.</p>
           </div>
