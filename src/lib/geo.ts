@@ -1,5 +1,5 @@
 import ngeohash from 'ngeohash'
-import { GEOHASH_PRECISION } from './config'
+import { GEOHASH_PRECISION, RADIUS_KM } from './config'
 
 export type Fix = { lat: number; lon: number; acc: number }
 
@@ -8,9 +8,46 @@ export function cellOf(fix: Fix): string {
   return ngeohash.encode(fix.lat, fix.lon, GEOHASH_PRECISION)
 }
 
-/** Cella + 8 vicine: area di ascolto. */
-export function areaOf(cell: string): string[] {
-  return [cell, ...ngeohash.neighbors(cell)]
+type Box = [minLat: number, minLon: number, maxLat: number, maxLon: number]
+
+const KM_PER_DEG_LAT = 111.32
+
+/** Distanza minima (km, approssimata) tra due rettangoli lat/lon vicini. */
+function boxDistanceKm(a: Box, b: Box): number {
+  const midLat = ((a[0] + a[2]) / 2) * (Math.PI / 180)
+  const dLat = Math.max(0, b[0] - a[2], a[0] - b[2]) * KM_PER_DEG_LAT
+  const dLon = Math.max(0, b[1] - a[3], a[1] - b[3]) * KM_PER_DEG_LAT * Math.cos(midLat)
+  return Math.hypot(dLat, dLon)
+}
+
+const areaCache = new Map<string, string[]>()
+
+/**
+ * Celle da ascoltare: tutte quelle che hanno almeno un punto entro RADIUS_KM dalla propria cella.
+ * Una cella a 6 caratteri è ~1.2 × 0.6 km all'equatore (più stretta in longitudine salendo di
+ * latitudine): per 2 km servono ~50-70 celle. Il filtro lo applica il relay (#g), quindi
+ * al telefono arrivano solo gli annunci della zona.
+ */
+export function areaOf(cell: string, radiusKm = RADIUS_KM): string[] {
+  const key = `${cell}:${radiusKm}`
+  const cached = areaCache.get(key)
+  if (cached) return cached
+
+  const own = ngeohash.decode_bbox(cell) as Box
+  const cellH = (own[2] - own[0]) * KM_PER_DEG_LAT
+  const cellW = (own[3] - own[1]) * KM_PER_DEG_LAT * Math.cos((((own[0] + own[2]) / 2) * Math.PI) / 180)
+  const stepsN = Math.ceil(radiusKm / cellH)
+  const stepsE = Math.ceil(radiusKm / cellW)
+
+  const out: string[] = []
+  for (let i = -stepsN; i <= stepsN; i++) {
+    for (let j = -stepsE; j <= stepsE; j++) {
+      const h = i === 0 && j === 0 ? cell : ngeohash.neighbor(cell, [i, j])
+      if (boxDistanceKm(own, ngeohash.decode_bbox(h) as Box) <= radiusKm) out.push(h)
+    }
+  }
+  areaCache.set(key, out)
+  return out
 }
 
 /** Segue la posizione. Ritorna la funzione per smettere. */

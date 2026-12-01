@@ -1,13 +1,15 @@
 import { finalizeEvent } from 'nostr-tools/pure'
 import { createDeleteAuth, createUploadAuth, encodeAuthorizationHeader } from 'nostr-tools/nipb7'
-import { BLOSSOM_SERVERS, MAX_BLOB_BYTES } from './config'
+import { BLOSSOM_SERVERS } from './config'
+import { isVideoMime, maxBytesFor, type MediaMime } from './protocol'
+import { probeVideo } from './video'
 
 /**
- * Foto cifrate su server Blossom.
+ * Foto e video cifrati su server Blossom.
  *
  * Il telefono cifra la foto (AES-256-GCM, chiave casuale) e carica solo il dato cifrato.
  * Chiave, IV, hash e link viaggiano nel messaggio privato NIP-17.
- * Il server vede bytes casuali; l'altra persona non vede mai il tuo IP.
+ * Il server vede byte casuali; l'altra persona non vede mai il tuo IP.
  */
 
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b))
@@ -24,6 +26,7 @@ export type BlobRef = {
   size: number // del dato cifrato
   key: string // base64, AES-256
   iv: string // base64, 12 byte
+  mime: MediaMime
 }
 
 export type Uploaded = BlobRef & { server: string }
@@ -51,12 +54,12 @@ export async function uploadEncrypted(plain: Blob, sk: Uint8Array): Promise<Uplo
           'Content-Type': 'application/octet-stream',
           'X-SHA-256': sha256,
         },
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(plain.size > 5_000_000 ? 300_000 : 30_000),
       })
       if (!res.ok) throw new Error(`${res.status} ${res.headers.get('x-reason') ?? ''}`)
       const desc = await res.json()
       if (desc.sha256 !== sha256 || typeof desc.url !== 'string') throw new Error('risposta non valida')
-      return { server, url: desc.url, sha256, size: cipher.byteLength, key: b64(keyBytes), iv: b64(iv) }
+      return { server, url: desc.url, sha256, size: cipher.byteLength, key: b64(keyBytes), iv: b64(iv), mime: plain.type as MediaMime }
     } catch (e) {
       errors.push(`${new URL(server).host}: ${(e as Error).message}`)
     }
@@ -86,11 +89,16 @@ export function isAllowedBlobUrl(url: string): boolean {
   }
 }
 
-/** Scarica con limite di dimensione, verifica l'hash, decifra e controlla che sia un'immagine. */
-export async function downloadDecrypt(ref: BlobRef): Promise<Blob> {
-  if (!isAllowedBlobUrl(ref.url)) throw new Error('Link foto non consentito.')
-  if (ref.size <= 0 || ref.size > MAX_BLOB_BYTES) throw new Error('Foto troppo grande.')
-  const res = await fetch(ref.url, { signal: AbortSignal.timeout(60_000), referrerPolicy: 'no-referrer', credentials: 'omit' })
+/** Scarica con limite di dimensione, verifica l'hash, decifra e controlla che il contenuto sia valido. */
+export async function downloadDecrypt(ref: BlobRef, onProgress?: (fraction: number) => void): Promise<Blob> {
+  if (!isAllowedBlobUrl(ref.url)) throw new Error('Link non consentito.')
+  if (ref.size <= 0 || ref.size > maxBytesFor(ref.mime)) throw new Error('File troppo grande.')
+  const video = isVideoMime(ref.mime)
+  const res = await fetch(ref.url, {
+    signal: AbortSignal.timeout(video ? 300_000 : 60_000),
+    referrerPolicy: 'no-referrer',
+    credentials: 'omit',
+  })
   if (!res.ok || !res.body) throw new Error(`Scaricamento non riuscito (${res.status}).`)
 
   // Lettura a blocchi con limite: non ci si fida del Content-Length.
@@ -106,22 +114,27 @@ export async function downloadDecrypt(ref: BlobRef): Promise<Blob> {
     }
     buf.set(value, got)
     got += value.byteLength
+    onProgress?.(got / ref.size)
   }
-  if (got !== ref.size) throw new Error('Foto incompleta.')
-  if ((await sha256Hex(buf.buffer)) !== ref.sha256) throw new Error('Foto alterata (hash diverso).')
+  if (got !== ref.size) throw new Error('File incompleto.')
+  if ((await sha256Hex(buf.buffer)) !== ref.sha256) throw new Error('File alterato (hash diverso).')
 
   const key = await crypto.subtle.importKey('raw', unb64(ref.key), 'AES-GCM', false, ['decrypt'])
   let plain: ArrayBuffer
   try {
     plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(ref.iv) }, key, buf)
   } catch {
-    throw new Error('Foto non decifrabile.')
+    throw new Error('File non decifrabile.')
   }
-  const blob = new Blob([plain], { type: 'image/jpeg' })
-  try {
-    ;(await createImageBitmap(blob)).close()
-  } catch {
-    throw new Error('Il file ricevuto non è un\'immagine.')
+  const blob = new Blob([plain], { type: ref.mime })
+  if (video) {
+    await probeVideo(blob) // lancia se non è un video leggibile
+  } else {
+    try {
+      ;(await createImageBitmap(blob)).close()
+    } catch {
+      throw new Error("Il file ricevuto non è un'immagine.")
+    }
   }
   return blob
 }

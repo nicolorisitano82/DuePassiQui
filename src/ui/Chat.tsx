@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { VIEW_TIMERS } from '../lib/config'
+import type { ViewTimer } from '../lib/protocol'
 import { session, type Delivery, type Msg } from '../lib/session'
-import { Badge, Tags, shortId, useSession, useTick } from './common'
+import { Badge, Tags, useSession, useTick } from './common'
+
+type MediaMsg = Extract<Msg, { kind: 'media' }>
 
 export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
   const st = useSession()
@@ -8,6 +12,8 @@ export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
   const [text, setText] = useState('')
   const [menu, setMenu] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
+  const [picked, setPicked] = useState<File | null>(null)
+  const [viewing, setViewing] = useState<string | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   useTick(15000)
@@ -23,6 +29,9 @@ export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
 
   if (!conv) return null
   const active = conv.status === 'active'
+  const viewingMsg = viewing
+    ? (conv.messages.find((m) => m.id === viewing && m.kind === 'media') as MediaMsg | undefined)
+    : undefined
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -31,13 +40,22 @@ export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
     setText('')
   }
 
-  const onPhoto = async (f: File | undefined) => {
+  const onPick = (f: File | undefined) => {
     if (fileRef.current) fileRef.current.value = ''
+    if (f) setPicked(f)
+  }
+
+  const sendPicked = async (ttl?: ViewTimer) => {
+    const f = picked
+    setPicked(null)
     if (!f) return
+    setBusy(f.type.startsWith('video/') ? 'Preparo il video…' : 'Preparo la foto…')
     try {
-      await session.sendPhoto(pubkey, f)
+      await session.sendMedia(pubkey, f, ttl)
     } catch (e) {
       alert((e as Error).message)
+    } finally {
+      setBusy(null)
     }
   }
 
@@ -48,6 +66,8 @@ export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
     setBusy(null)
   }
 
+  const pickedKind = picked?.type.startsWith('video/') ? 'il video' : 'la foto'
+
   return (
     <div className="chat">
       <header className="chat-head">
@@ -56,7 +76,7 @@ export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
         </button>
         <Badge pubkey={pubkey} size={32} />
         <div className="grow">
-          <div className="who">Persona {shortId(pubkey)}</div>
+          <div className="who">{conv.profile.nick}</div>
           <div className="muted small">
             {active ? 'Cifrata end-to-end' : conv.status === 'outgoing' ? 'In attesa che accetti' : 'Non attiva'}
           </div>
@@ -80,11 +100,34 @@ export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
           <Tags tags={conv.profile.tags} />
         </div>
         {conv.messages.map((m) => (
-          <Bubble key={m.id} m={m} pubkey={pubkey} />
+          <Bubble key={m.id} m={m} pubkey={pubkey} onOpen={setViewing} />
         ))}
         {busy && <div className="sys">{busy}</div>}
         <div ref={endRef} />
       </div>
+
+      {active && picked && (
+        <div className="sheet">
+          <div className="sheet-title">Come vuoi inviare {pickedKind}?</div>
+          <div className="timer-row">
+            <button className="chip" onClick={() => sendPicked()}>
+              Normale
+            </button>
+            {VIEW_TIMERS.map((t) => (
+              <button key={t} className="chip hot" onClick={() => sendPicked(t)}>
+                🔥 {t} s
+              </button>
+            ))}
+          </div>
+          <p className="muted small">
+            A tempo: si apre una sola volta e sparisce dopo i secondi scelti (un video resta visibile almeno per
+            tutta la sua durata). Nessuna app può impedire uno screenshot o una foto allo schermo.
+          </p>
+          <button className="ghost" onClick={() => setPicked(null)}>
+            Annulla
+          </button>
+        </div>
+      )}
 
       {active ? (
         <form className="composer" onSubmit={submit}>
@@ -95,17 +138,17 @@ export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
             type="button"
             className="icon"
             onClick={() => fileRef.current?.click()}
-            title="Invia foto"
-            aria-label="Invia foto"
+            title="Invia foto o video"
+            aria-label="Invia foto o video"
           >
             📷
           </button>
           <input
             ref={fileRef}
             type="file"
-            accept="image/*"
+            accept="image/*,video/mp4,video/quicktime,video/webm"
             hidden
-            onChange={(e) => onPhoto(e.target.files?.[0])}
+            onChange={(e) => onPick(e.target.files?.[0])}
           />
           <input
             className="grow"
@@ -123,16 +166,15 @@ export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
           {conv.status === 'outgoing' ? 'Potrai scrivere quando accetterà.' : 'Chat terminata.'}
         </div>
       )}
+
+      {viewingMsg && (
+        <TimedViewer pubkey={pubkey} m={viewingMsg} onClose={() => setViewing(null)} />
+      )}
     </div>
   )
 }
 
-const deliveryLabel: Record<Delivery, string> = {
-  sending: '…',
-  sent: '✓',
-  delivered: '✓✓',
-  failed: '!',
-}
+const deliveryLabel: Record<Delivery, string> = { sending: '…', sent: '✓', delivered: '✓✓', failed: '!' }
 const deliveryTitle: Record<Delivery, string> = {
   sending: 'Invio in corso',
   sent: 'Inviato ai relay',
@@ -140,14 +182,14 @@ const deliveryTitle: Record<Delivery, string> = {
   failed: 'Non consegnato',
 }
 
-function Bubble({ m, pubkey }: { m: Msg; pubkey: string }) {
+function Bubble({ m, pubkey, onOpen }: { m: Msg; pubkey: string; onOpen: (id: string) => void }) {
   const time = new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   if (m.from === 'system') return <div className="sys">{m.text}</div>
   return (
     <div className={`bubble ${m.from}`}>
       {m.kind === 'text' && <span className="text">{m.text}</span>}
       {m.kind === 'loc' && <LocBody m={m} />}
-      {m.kind === 'img' && <ImgBody m={m} />}
+      {m.kind === 'media' && (m.ttl ? <TimedBody m={m} onOpen={() => onOpen(m.id)} /> : <MediaBody m={m} />)}
       <span className="time">
         {time}
         {m.delivery && (
@@ -166,16 +208,111 @@ function Bubble({ m, pubkey }: { m: Msg; pubkey: string }) {
   )
 }
 
-function ImgBody({ m }: { m: Extract<Msg, { kind: 'img' }> }) {
+const pct = (p?: number) => `${Math.round((p ?? 0) * 100)}%`
+
+function MediaBody({ m }: { m: MediaMsg }) {
   const mine = m.from === 'me'
+  const label = m.media === 'video' ? 'Video' : 'Foto'
   return (
     <div className="xfer">
-      {m.url && <img className={m.state === 'loading' ? 'dim' : ''} src={m.url} alt="Foto condivisa" />}
+      {m.url &&
+        (m.media === 'video' ? (
+          <video src={m.url} controls playsInline preload="metadata" className={m.state === 'loading' ? 'dim' : ''} />
+        ) : (
+          <img className={m.state === 'loading' ? 'dim' : ''} src={m.url} alt={`${label} condivisa`} />
+        ))}
       {m.state === 'loading' && (
-        <span className="text">📷 {mine ? 'Cifro e carico…' : 'Scarico e decifro…'}</span>
+        <span className="text">
+          {m.media === 'video' ? '🎥' : '📷'} {mine ? 'Cifro e carico…' : `Scarico e decifro… ${pct(m.progress)}`}
+        </span>
       )}
-      {m.state === 'failed' && <span className="text">📷 {m.note ?? 'Foto non disponibile.'}</span>}
+      {m.state === 'failed' && <span className="text">⚠️ {m.note ?? `${label} non disponibile.`}</span>}
       {m.state === 'ready' && m.note && <span className="small muted-on">{m.note}</span>}
+    </div>
+  )
+}
+
+function TimedBody({ m, onOpen }: { m: MediaMsg; onOpen: () => void }) {
+  const what = m.media === 'video' ? 'Video' : 'Foto'
+  if (m.from === 'me') {
+    return (
+      <span className="text">
+        🔥 {what} a tempo · {m.ttl} s
+        <br />
+        <span className="small muted-on">
+          {m.state === 'loading'
+            ? 'Cifro e carico…'
+            : m.state === 'failed'
+              ? (m.note ?? 'Invio non riuscito.')
+              : m.seen
+                ? 'Aperta'
+                : 'Non ancora aperta'}
+        </span>
+      </span>
+    )
+  }
+  if (m.opened) return <span className="text muted-on">🔥 {what} vista</span>
+  if (m.state === 'failed') return <span className="text">⚠️ {m.note ?? `${what} non disponibile.`}</span>
+  if (m.state === 'loading') return <span className="text">🔥 {what} a tempo · scarico {pct(m.progress)}</span>
+  return (
+    <button className="timed-open" onClick={onOpen}>
+      <span>
+        🔥 <b>{what} a tempo</b> · {m.ttl} s
+      </span>
+      <span className="small muted-on">Tocca per vedere (una sola volta)</span>
+    </button>
+  )
+}
+
+/** Visualizzazione a schermo intero di un contenuto a tempo, con conto alla rovescia. */
+function TimedViewer({ pubkey, m, onClose }: { pubkey: string; m: MediaMsg; onClose: () => void }) {
+  const [until, setUntil] = useState<number | null>(m.viewingUntil ?? null)
+  const [, setNow] = useState(0)
+
+  useEffect(() => {
+    const u = session.openTimed(pubkey, m.id)
+    if (!u) return onClose()
+    setUntil(u)
+    const tick = setInterval(() => setNow(Date.now()), 250)
+    // Uscire dall'app distrugge il contenuto: niente "pausa" per ritornarci dopo.
+    const onHide = () => document.visibilityState === 'hidden' && close()
+    document.addEventListener('visibilitychange', onHide)
+    return () => {
+      clearInterval(tick)
+      document.removeEventListener('visibilitychange', onHide)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    if (m.opened) onClose()
+  }, [m.opened, onClose])
+
+  const close = () => {
+    session.expireTimed(pubkey, m.id)
+    onClose()
+  }
+
+  const left = until ? Math.max(0, Math.ceil((until - Date.now()) / 1000)) : m.ttl
+  const block = (e: React.SyntheticEvent) => e.preventDefault()
+
+  return (
+    <div className="viewer" onClick={close} onContextMenu={block}>
+      <div className="viewer-count">{left}</div>
+      {m.url &&
+        (m.media === 'video' ? (
+          <video
+            src={m.url}
+            autoPlay
+            playsInline
+            disablePictureInPicture
+            controlsList="nodownload noplaybackrate noremoteplayback"
+            onContextMenu={block}
+          />
+        ) : (
+          <img src={m.url} alt="" draggable={false} onContextMenu={block} />
+        ))}
+      <div className="viewer-hint">Tocca per chiudere</div>
     </div>
   )
 }

@@ -4,26 +4,43 @@ import {
   APP_TAG,
   KIND_PRESENCE,
   MAX_DESCRIPTION,
-  MAX_BLOB_BYTES,
+  MAX_IMAGE_BYTES,
   MAX_MESSAGE,
+  MAX_NICK,
   MAX_PHOTO_B64,
   MAX_TAGS,
+  MAX_VIDEO_BYTES,
+  MIN_NICK,
   POW_DIFFICULTY,
   PRESENCE_MAX_AGE_S,
+  VIEW_TIMERS,
 } from './config'
 
 // ---------- Presenza (pubblica, nella cella geohash) ----------
 
-export type Profile = { description: string; tags: string[] }
+export type Profile = { nick: string; description: string; tags: string[] }
 
 export type Presence = Profile & { pubkey: string; cell: string; at: number }
 
 export function presenceContent(p: Profile): string {
-  return JSON.stringify({ app: APP_TAG, d: p.description, t: p.tags })
+  return JSON.stringify({ app: APP_TAG, n: p.nick, d: p.description, t: p.tags })
 }
+
+/** Nickname: niente caratteri di controllo o invisibili, spazi compressi. */
+export function cleanNick(n: string): string {
+  return n
+    .normalize('NFC')
+    .replace(/[\p{C}\u200B-\u200F\u2028-\u202F\u2060-\u206F]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_NICK)
+}
+
+export const isValidNick = (n: string) => cleanNick(n).length >= MIN_NICK
 
 export function cleanProfile(p: Profile): Profile {
   return {
+    nick: cleanNick(p.nick),
     description: p.description.trim().slice(0, MAX_DESCRIPTION),
     tags: p.tags
       .map((t) => t.trim().toLowerCase().slice(0, 24))
@@ -39,6 +56,8 @@ export function leaveContent(): string {
 
 export type Leave = { gone: true; pubkey: string; at: number }
 
+const strList = (x: unknown) => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : [])
+
 /** Valida un annuncio ricevuto. Null se non valido / spam / vecchio. */
 export function parsePresence(ev: NostrEvent, nowSec: number): Presence | Leave | null {
   if (ev.kind !== KIND_PRESENCE) return null
@@ -50,9 +69,9 @@ export function parsePresence(ev: NostrEvent, nowSec: number): Presence | Leave 
   try {
     const c = JSON.parse(ev.content)
     if (c?.app === APP_TAG && c.gone === true) return { gone: true, pubkey: ev.pubkey, at: ev.created_at * 1000 }
-    if (c?.app !== APP_TAG || typeof c.d !== 'string' || !Array.isArray(c.t)) return null
-    const prof = cleanProfile({ description: c.d, tags: c.t.filter((x: unknown) => typeof x === 'string') })
-    if (!prof.description) return null
+    if (c?.app !== APP_TAG || typeof c.d !== 'string' || typeof c.n !== 'string') return null
+    const prof = cleanProfile({ nick: c.n, description: c.d, tags: strList(c.t) })
+    if (!prof.description || !isValidNick(prof.nick)) return null
     return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000 }
   } catch {
     return null
@@ -61,21 +80,43 @@ export function parsePresence(ev: NostrEvent, nowSec: number): Presence | Leave 
 
 // ---------- Messaggi privati (dentro gift wrap NIP-17) ----------
 
+/** Formati multimediali accettati. */
+export const IMAGE_MIME = 'image/jpeg'
+export const VIDEO_MIMES = ['video/mp4', 'video/quicktime', 'video/webm'] as const
+export type MediaMime = typeof IMAGE_MIME | (typeof VIDEO_MIMES)[number]
+export const isVideoMime = (m: string): m is (typeof VIDEO_MIMES)[number] =>
+  (VIDEO_MIMES as readonly string[]).includes(m)
+
+/** Secondi di visibilità per i contenuti a tempo (assente = normale). */
+export type ViewTimer = (typeof VIEW_TIMERS)[number]
+const isTimer = (x: unknown): x is ViewTimer => (VIEW_TIMERS as readonly unknown[]).includes(x)
+
 /**
  * `mid`: id del messaggio scelto da chi invia. Serve per la conferma di ricezione (`ack`)
  * e per scartare i doppioni quando un messaggio viene reinviato.
  */
 export type Payload =
-  | { t: 'req'; d: string; tags: string[]; text: string } // richiesta di dialogo
+  | { t: 'req'; n: string; d: string; tags: string[]; text: string } // richiesta di dialogo
   | { t: 'acc' } // accettata
   | { t: 'dec' } // rifiutata
   | { t: 'bye' } // chat chiusa
   | { t: 'msg'; mid: string; text: string }
   | { t: 'loc'; mid: string; lat: number; lon: number; acc: number; exp: number } // posizione precisa, a tempo
-  | { t: 'img'; mid: string; data: string } // foto piccola inline (ripiego), data URL JPEG
-  | { t: 'blob'; mid: string; url: string; sha256: string; size: number; key: string; iv: string } // foto cifrata su Blossom
+  | { t: 'img'; mid: string; data: string; ttl?: ViewTimer } // foto piccola inline (ripiego), data URL JPEG
+  | {
+      t: 'blob' // foto o video cifrati su Blossom
+      mid: string
+      url: string
+      sha256: string
+      size: number
+      key: string
+      iv: string
+      mime: MediaMime
+      ttl?: ViewTimer
+    }
   | { t: 'ack'; mid: string } // messaggio ricevuto
-  | { t: 'got'; mid: string } // foto scaricata: il mittente può cancellarla dal server
+  | { t: 'got'; mid: string } // file scaricato: il mittente può cancellarlo dal server
+  | { t: 'seen'; mid: string } // contenuto a tempo aperto (e quindi distrutto)
 
 export type ContentPayload = Extract<Payload, { mid: string }> & { t: 'msg' | 'loc' | 'img' | 'blob' }
 
@@ -89,6 +130,9 @@ const isHex64 = (x: unknown): x is string => typeof x === 'string' && /^[0-9a-f]
 const isB64 = (x: unknown, bytes: number): x is string =>
   typeof x === 'string' && /^[A-Za-z0-9+/]+=*$/.test(x) && x.length === Math.ceil(bytes / 3) * 4
 
+/** Limite sul dato cifrato: il contenuto + 16 byte di tag AES-GCM. */
+export const maxBytesFor = (mime: MediaMime) => (isVideoMime(mime) ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES) + 16
+
 export function decodePayload(content: string): Payload | null {
   let c: Record<string, unknown>
   try {
@@ -97,11 +141,14 @@ export function decodePayload(content: string): Payload | null {
     return null
   }
   if (c?.app !== APP_TAG) return null
+  const ttl = c.ttl === undefined ? undefined : isTimer(c.ttl) ? c.ttl : null
+  if (ttl === null) return null
   switch (c.t) {
     case 'req': {
-      if (typeof c.d !== 'string' || typeof c.text !== 'string' || !Array.isArray(c.tags)) return null
-      const prof = cleanProfile({ description: c.d, tags: c.tags.filter((x) => typeof x === 'string') })
-      return { t: 'req', d: prof.description, tags: prof.tags, text: c.text.slice(0, MAX_MESSAGE) }
+      if (typeof c.n !== 'string' || typeof c.d !== 'string' || typeof c.text !== 'string') return null
+      const prof = cleanProfile({ nick: c.n, description: c.d, tags: strList(c.tags) })
+      if (!isValidNick(prof.nick)) return null
+      return { t: 'req', n: prof.nick, d: prof.description, tags: prof.tags, text: c.text.slice(0, MAX_MESSAGE) }
     }
     case 'acc':
     case 'dec':
@@ -109,6 +156,7 @@ export function decodePayload(content: string): Payload | null {
       return { t: c.t }
     case 'ack':
     case 'got':
+    case 'seen':
       return isMid(c.mid) ? { t: c.t, mid: c.mid } : null
     case 'msg':
       if (!isMid(c.mid) || typeof c.text !== 'string' || !c.text.trim()) return null
@@ -121,11 +169,17 @@ export function decodePayload(content: string): Payload | null {
       if (!isMid(c.mid) || typeof c.data !== 'string') return null
       if (!c.data.startsWith('data:image/jpeg;base64,') || c.data.length > MAX_PHOTO_B64 + 64) return null
       if (!/^[A-Za-z0-9+/=]+$/.test(c.data.slice(23))) return null
-      return { t: 'img', mid: c.mid, data: c.data }
-    case 'blob':
+      return { t: 'img', mid: c.mid, data: c.data, ...(ttl ? { ttl } : {}) }
+    case 'blob': {
       if (!isMid(c.mid) || typeof c.url !== 'string' || !isHex64(c.sha256) || !isNum(c.size)) return null
-      if (c.size <= 0 || c.size > MAX_BLOB_BYTES || !isB64(c.key, 32) || !isB64(c.iv, 12)) return null
-      return { t: 'blob', mid: c.mid, url: c.url, sha256: c.sha256, size: c.size, key: c.key, iv: c.iv }
+      if (typeof c.mime !== 'string' || !(c.mime === IMAGE_MIME || isVideoMime(c.mime))) return null
+      const mime = c.mime as MediaMime
+      if (c.size <= 0 || c.size > maxBytesFor(mime) || !isB64(c.key, 32) || !isB64(c.iv, 12)) return null
+      return {
+        t: 'blob', mid: c.mid, url: c.url, sha256: c.sha256, size: c.size, key: c.key, iv: c.iv, mime,
+        ...(ttl ? { ttl } : {}),
+      }
+    }
     default:
       return null
   }

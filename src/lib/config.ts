@@ -9,8 +9,11 @@ export const KIND_PROBE = 20779
 /** Tag che identifica gli annunci di questa app (evita collisioni con altre app). */
 export const APP_TAG = 'locate-v1'
 
-/** Precisione geohash: 6 caratteri ≈ cella 1.2 × 0.6 km. Cella + 8 vicine ≈ raggio 1 km. */
+/** Precisione geohash: 6 caratteri ≈ cella 1.2 × 0.6 km. È la zona che pubblichi. */
 export const GEOHASH_PRECISION = 6
+
+/** Raggio di ricerca: si ascoltano tutte le celle con almeno un punto entro questa distanza. */
+export const RADIUS_KM = 2
 
 /**
  * Precisione con cui si scelgono i relay di presenza: 4 caratteri ≈ 39 × 19.5 km (una città).
@@ -31,6 +34,8 @@ export const PEER_TTL_MS = 50_000
 export const PRESENCE_MAX_AGE_S = 50
 
 /** Limiti testo. */
+export const MIN_NICK = 2
+export const MAX_NICK = 24
 export const MAX_DESCRIPTION = 280
 export const MAX_TAGS = 5
 export const MAX_MESSAGE = 2000
@@ -108,8 +113,13 @@ export const BLOSSOM_SERVERS = [
 export const PHOTO_MAX_SIDE = 2048
 export const PHOTO_QUALITY = 0.85
 
-/** Dimensione massima accettata in ricezione (dato cifrato). */
-export const MAX_BLOB_BYTES = 10 * 1024 * 1024
+/** Dimensioni massime (prima della cifratura). I server Blossom usati accettano fino a 60 MB. */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+export const MAX_VIDEO_BYTES = 50 * 1024 * 1024
+export const MAX_VIDEO_SECONDS = 60
+
+/** Contenuti a tempo: secondi di visibilità dopo l'apertura (una sola volta). */
+export const VIEW_TIMERS = [10, 20, 30] as const
 
 /** Se l'altra persona non conferma lo scaricamento, il file viene cancellato comunque. */
 export const BLOB_DELETE_AFTER_MS = 10 * 60_000

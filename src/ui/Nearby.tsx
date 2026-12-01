@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Conv } from '../lib/session'
 import { session } from '../lib/session'
 import type { Presence } from '../lib/protocol'
-import { Badge, Tags, ago, shortId, useSession, useTick } from './common'
+import { Badge, Tags, ago, useSession, useTick } from './common'
 
 const statusLabel: Record<Conv['status'], string> = {
   outgoing: 'In attesa di risposta',
@@ -33,7 +33,7 @@ export function Nearby({ openChat }: { openChat: (pk: string) => void }) {
               <div className="row">
                 <Badge pubkey={c.pubkey} />
                 <div className="grow">
-                  <div className="who">Persona {shortId(c.pubkey)}</div>
+                  <div className="who">{c.profile.nick}</div>
                   <p className="desc">{c.profile.description}</p>
                   <Tags tags={c.profile.tags} />
                   {c.messages[0]?.kind === 'text' && <p className="quote">“{c.messages[0].text}”</p>}
@@ -67,7 +67,7 @@ export function Nearby({ openChat }: { openChat: (pk: string) => void }) {
                 <Badge pubkey={c.pubkey} />
                 <div className="grow">
                   <div className="who">
-                    Persona {shortId(c.pubkey)}
+                    {c.profile.nick}
                     {c.unread > 0 && <span className="unread">{c.unread}</span>}
                   </div>
                   <div className="muted small">{statusLabel[c.status]}</div>
@@ -83,7 +83,7 @@ export function Nearby({ openChat }: { openChat: (pk: string) => void }) {
         {peers.length === 0 ? (
           <div className="empty">
             <div className="pulse" />
-            <p>Nessuno disponibile nel raggio di circa 1 km, per ora.</p>
+            <p>Nessuno disponibile nel raggio di circa 2 km, per ora.</p>
             <p className="muted small">Gli annunci si aggiornano ogni 20 secondi. Resta con l'app aperta.</p>
           </div>
         ) : (
@@ -103,7 +103,7 @@ function PeerCard({ peer, onSent }: { peer: Presence; onSent: () => void }) {
         <Badge pubkey={peer.pubkey} />
         <div className="grow">
           <div className="who">
-            Persona {shortId(peer.pubkey)} <span className="muted small">· {ago(peer.at)}</span>
+            {peer.nick} <span className="muted small">· {ago(peer.at)}</span>
           </div>
           <p className="desc">{peer.description}</p>
           <Tags tags={peer.tags} />

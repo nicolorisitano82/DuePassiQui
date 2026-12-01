@@ -22,6 +22,7 @@ import {
 import { deleteUploaded, downloadDecrypt, isAllowedBlobUrl, uploadEncrypted, type Uploaded } from './blossom'
 import { areaOf, cellOf, preciseFix, watchFix, type Fix } from './geo'
 import { compressPhoto, preparePhoto } from './image'
+import { prepareVideo, probeVideo } from './video'
 import {
   cleanProfile,
   decodePayload,
@@ -29,7 +30,10 @@ import {
   leaveContent,
   parsePresence,
   presenceContent,
+  isValidNick,
+  isVideoMime,
   type ContentPayload,
+  type ViewTimer,
   type Payload,
   type Presence,
   type Profile,
@@ -47,10 +51,17 @@ export type Msg =
   | (Base & { from: From; kind: 'loc'; lat: number; lon: number; acc: number; exp: number; delivery?: Delivery })
   | (Base & {
       from: From
-      kind: 'img'
+      kind: 'media'
+      media: 'image' | 'video'
       state: 'loading' | 'ready' | 'failed'
-      url?: string // object URL o data URL
+      url?: string // object URL o data URL (assente per i contenuti a tempo già visti)
+      progress?: number // 0..1 durante lo scaricamento
       note?: string
+      ttl?: ViewTimer // secondi di visibilità dopo l'apertura
+      duration?: number // video: durata in secondi
+      viewingUntil?: number // contenuto a tempo aperto: scade a questo istante
+      opened?: boolean // chi riceve: contenuto a tempo già visto e distrutto
+      seen?: boolean // chi invia: l'altra persona ha aperto il contenuto a tempo
       delivery?: Delivery
     })
   | (Base & { from: 'system'; kind: 'text'; text: string })
@@ -97,14 +108,18 @@ function loadPrefs(): { profile: Profile; extraRelays: string[] } {
     if (raw) {
       const p = JSON.parse(raw)
       return {
-        profile: cleanProfile({ description: p.profile?.description ?? '', tags: p.profile?.tags ?? [] }),
+        profile: cleanProfile({
+          nick: p.profile?.nick ?? '',
+          description: p.profile?.description ?? '',
+          tags: p.profile?.tags ?? [],
+        }),
         extraRelays: Array.isArray(p.extraRelays) ? p.extraRelays : [],
       }
     }
   } catch {
     /* storage non disponibile: si usano i default */
   }
-  return { profile: { description: '', tags: [] }, extraRelays: [] }
+  return { profile: { nick: '', description: '', tags: [] }, extraRelays: [] }
 }
 
 function savePrefs(profile: Profile, extraRelays: string[]) {
@@ -159,6 +174,7 @@ class Session {
   private outbox = new Map<string, Outgoing>()
   private uploads = new Map<string, { pubkey: string; up: Uploaded; timer: ReturnType<typeof setTimeout> }>()
   private objectUrls: string[] = []
+  private viewTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private hiddenAt = 0
   private epoch = 0 // invalida le operazioni asincrone di una sessione già chiusa
 
@@ -205,6 +221,10 @@ class Session {
   // --- ciclo di vita ---
   async activate() {
     if (this.state.status !== 'idle' && this.state.status !== 'error') return
+    if (!isValidNick(this.state.profile.nick)) {
+      this.set({ status: 'error', error: 'Scegli un nickname (almeno 2 caratteri) prima di attivarti.' })
+      return
+    }
     if (!this.state.profile.description) {
       this.set({ status: 'error', error: 'Scrivi una descrizione prima di attivarti.' })
       return
@@ -280,6 +300,8 @@ class Session {
     this.outbox.clear()
     this.uploads.forEach((u) => clearTimeout(u.timer))
     this.uploads.clear()
+    this.viewTimers.forEach((t) => clearTimeout(t))
+    this.viewTimers.clear()
     this.objectUrls.forEach((u) => URL.revokeObjectURL(u))
     this.objectUrls = []
     this.stopGeo?.()
@@ -456,7 +478,7 @@ class Session {
     if (p.t === 'req') {
       if (conv?.status === 'outgoing') {
         // Interesse reciproco: si apre subito.
-        this.updateConv(from, { status: 'active', profile: { description: p.d, tags: p.tags } })
+        this.updateConv(from, { status: 'active', profile: { nick: p.n, description: p.d, tags: p.tags } })
         this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: 'Interesse reciproco: chat aperta.' })
         if (p.text) this.pushMsg(from, { id: localId(), at, from: 'them', kind: 'text', text: p.text })
         void this.send(from, { t: 'acc' })
@@ -469,7 +491,7 @@ class Session {
       this.setConv({
         pubkey: from,
         status: 'incoming',
-        profile: { description: p.d, tags: p.tags },
+        profile: { nick: p.n, description: p.d, tags: p.tags },
         messages,
         unread: 1,
         updatedAt: at,
@@ -504,6 +526,9 @@ class Session {
         this.updateMsg(from, p.mid, { delivery: 'delivered' })
         return
       }
+      case 'seen':
+        this.updateMsg(from, p.mid, { seen: true })
+        return
       case 'got': {
         const u = this.uploads.get(p.mid)
         if (u && u.pubkey === from) void this.deleteUpload(p.mid)
@@ -520,25 +545,71 @@ class Session {
 
     if (p.t === 'msg') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'text', text: p.text })
     if (p.t === 'loc') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'loc', lat: p.lat, lon: p.lon, acc: p.acc, exp: p.exp })
-    if (p.t === 'img') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'img', state: 'ready', url: p.data })
+    if (p.t === 'img') {
+      this.pushMsg(from, {
+        id: p.mid, at, from: 'them', kind: 'media', media: 'image', state: 'ready', url: p.data, ...(p.ttl ? { ttl: p.ttl } : {}),
+      })
+    }
     if (p.t === 'blob') void this.receiveBlob(from, p)
   }
 
   private async receiveBlob(from: string, p: Extract<Payload, { t: 'blob' }>) {
     const epoch = this.epoch
-    this.pushMsg(from, { id: p.mid, at: Date.now(), from: 'them', kind: 'img', state: 'loading' })
+    const media = isVideoMime(p.mime) ? 'video' : 'image'
+    this.pushMsg(from, {
+      id: p.mid, at: Date.now(), from: 'them', kind: 'media', media, state: 'loading', progress: 0,
+      ...(p.ttl ? { ttl: p.ttl } : {}),
+    })
     if (!isAllowedBlobUrl(p.url)) {
-      this.updateMsg(from, p.mid, { state: 'failed', note: 'Link foto non consentito.' })
+      this.updateMsg(from, p.mid, { state: 'failed', note: 'Link non consentito.' })
       return
     }
+    let last = 0
     try {
-      const blob = await downloadDecrypt(p)
+      const blob = await downloadDecrypt(p, (f) => {
+        if (f - last < 0.05 && f < 1) return
+        last = f
+        if (epoch === this.epoch) this.updateMsg(from, p.mid, { progress: f })
+      })
       if (epoch !== this.epoch) return
-      this.updateMsg(from, p.mid, { state: 'ready', url: this.trackUrl(blob) })
+      const duration = media === 'video' ? (await probeVideo(blob)).duration : undefined
+      this.updateMsg(from, p.mid, { state: 'ready', url: this.trackUrl(blob), progress: 1, duration })
       void this.send(from, { t: 'got', mid: p.mid })
     } catch (e) {
       if (epoch === this.epoch) this.updateMsg(from, p.mid, { state: 'failed', note: (e as Error).message })
     }
+  }
+
+  // --- contenuti a tempo ---
+
+  /**
+   * Apertura di un contenuto a tempo (una sola volta). Resta visibile per `ttl` secondi,
+   * o per tutta la durata del video se più lunga; poi viene distrutto.
+   * Non si possono impedire screenshot o registrazioni dello schermo: lo dice anche l'interfaccia.
+   */
+  openTimed(pubkey: string, mid: string): number | null {
+    const m = this.state.convs[pubkey]?.messages.find((x) => x.id === mid)
+    if (!m || m.kind !== 'media' || m.from !== 'them' || !m.ttl || m.opened || m.state !== 'ready') return null
+    if (m.viewingUntil) return m.viewingUntil
+    const ms = Math.max(m.ttl, Math.ceil(m.duration ?? 0)) * 1000
+    const until = Date.now() + ms
+    this.updateMsg(pubkey, mid, { viewingUntil: until })
+    this.viewTimers.set(mid, setTimeout(() => this.expireTimed(pubkey, mid), ms))
+    void this.send(pubkey, { t: 'seen', mid })
+    return until
+  }
+
+  /** Distrugge un contenuto a tempo: rilascia il file in memoria e ne toglie il riferimento. */
+  expireTimed(pubkey: string, mid: string) {
+    const m = this.state.convs[pubkey]?.messages.find((x) => x.id === mid)
+    if (!m || m.kind !== 'media' || !m.ttl || m.opened) return
+    clearTimeout(this.viewTimers.get(mid))
+    this.viewTimers.delete(mid)
+    if (m.url?.startsWith('blob:')) {
+      URL.revokeObjectURL(m.url)
+      this.objectUrls = this.objectUrls.filter((u) => u !== m.url)
+    }
+    this.updateMsg(pubkey, mid, { opened: true, url: undefined, viewingUntil: undefined })
   }
 
   // --- messaggi privati: invio ---
@@ -615,32 +686,47 @@ class Session {
     return [...this.uploads.keys()].map((mid) => this.deleteUpload(mid))
   }
 
-  /** Foto: cifrata su Blossom; se nessun server risponde, versione compressa dentro il messaggio. */
-  async sendPhoto(pubkey: string, file: Blob) {
+  /**
+   * Foto o video, normali o a tempo. Cifrati su Blossom; per le foto, se nessun server risponde,
+   * versione compressa dentro il messaggio. Lancia un errore se il file non è accettabile.
+   */
+  async sendMedia(pubkey: string, file: File, ttl?: ViewTimer) {
     if (this.state.convs[pubkey]?.status !== 'active' || !this.sk) return
     const sk = this.sk
     const epoch = this.epoch
-    const mid = randomHex(8)
-    const photo = await preparePhoto(file)
+    const isVideo = file.type.startsWith('video/')
+    const media = isVideo ? 'video' : 'image'
+    const prepared = isVideo ? await prepareVideo(file) : await preparePhoto(file)
     if (epoch !== this.epoch) return
+    const mid = randomHex(8)
+    // Chi invia un contenuto a tempo non lo conserva: niente anteprima dopo l'invio.
+    const url = ttl ? undefined : this.trackUrl(prepared)
     this.pushMsg(pubkey, {
-      id: mid, at: Date.now(), from: 'me', kind: 'img', state: 'loading', url: this.trackUrl(photo), delivery: 'sending',
+      id: mid, at: Date.now(), from: 'me', kind: 'media', media, state: 'loading', url, delivery: 'sending',
+      ...(ttl ? { ttl } : {}),
     })
+    const extra = ttl ? { ttl } : {}
     try {
-      const up = await uploadEncrypted(photo, sk)
+      const up = await uploadEncrypted(prepared, sk)
       if (epoch !== this.epoch) return void deleteUploaded(up, sk).catch(() => {})
+      // I file restano sul server al massimo BLOB_DELETE_AFTER_MS anche se nessuno li scarica.
       this.uploads.set(mid, { pubkey, up, timer: setTimeout(() => void this.deleteUpload(mid), BLOB_DELETE_AFTER_MS) })
       this.updateMsg(pubkey, mid, { state: 'ready' })
-      const { url, sha256, size, key, iv } = up
-      this.sendContent(pubkey, { t: 'blob', mid, url, sha256, size, key, iv })
-    } catch {
+      const { url: link, sha256, size, key, iv, mime } = up
+      this.sendContent(pubkey, { t: 'blob', mid, url: link, sha256, size, key, iv, mime, ...extra })
+    } catch (e) {
       if (epoch !== this.epoch) return
+      if (isVideo) {
+        this.updateMsg(pubkey, mid, { state: 'failed', note: 'Server non disponibili: video non inviato.', delivery: 'failed' })
+        console.warn((e as Error).message)
+        return
+      }
       try {
-        const data = await compressPhoto(photo)
+        const data = await compressPhoto(prepared)
         this.updateMsg(pubkey, mid, { state: 'ready', note: 'Server foto non disponibili: inviata versione compressa.' })
-        this.sendContent(pubkey, { t: 'img', mid, data })
-      } catch (e) {
-        this.updateMsg(pubkey, mid, { state: 'failed', note: (e as Error).message, delivery: 'failed' })
+        this.sendContent(pubkey, { t: 'img', mid, data, ...extra })
+      } catch (e2) {
+        this.updateMsg(pubkey, mid, { state: 'failed', note: (e2 as Error).message, delivery: 'failed' })
       }
     }
   }
@@ -682,12 +768,18 @@ class Session {
     this.setConv({
       pubkey,
       status: 'outgoing',
-      profile: { description: peer.description, tags: peer.tags },
+      profile: { nick: peer.nick, description: peer.description, tags: peer.tags },
       messages: t ? [{ id: localId(), at, from: 'me', kind: 'text', text: t }] : [],
       unread: 0,
       updatedAt: at,
     })
-    const ok = await this.send(pubkey, { t: 'req', d: this.state.profile.description, tags: this.state.profile.tags, text: t })
+    const ok = await this.send(pubkey, {
+      t: 'req',
+      n: this.state.profile.nick,
+      d: this.state.profile.description,
+      tags: this.state.profile.tags,
+      text: t,
+    })
     if (!ok) this.failNotice(pubkey)
   }
 

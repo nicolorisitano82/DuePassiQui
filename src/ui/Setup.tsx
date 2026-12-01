@@ -1,10 +1,12 @@
 import { useState } from 'react'
-import { MAX_DESCRIPTION, MAX_TAGS } from '../lib/config'
+import { MAX_DESCRIPTION, MAX_NICK, MAX_TAGS, MIN_NICK, RADIUS_KM } from '../lib/config'
+import { isValidNick } from '../lib/protocol'
 import { session } from '../lib/session'
 import { useSession } from './common'
 
 export function Setup() {
   const st = useSession()
+  const [nick, setNick] = useState(st.profile.nick)
   const [desc, setDesc] = useState(st.profile.description)
   const [tags, setTags] = useState(st.profile.tags.join(', '))
   const [relays, setRelays] = useState(st.extraRelays.join('\n'))
@@ -12,7 +14,7 @@ export function Setup() {
   const tagList = tags.split(',').map((t) => t.trim()).filter(Boolean)
 
   const start = () => {
-    session.setProfile({ description: desc, tags: tagList })
+    session.setProfile({ nick, description: desc, tags: tagList })
     session.setExtraRelays(relays.split('\n'))
     void session.activate()
   }
@@ -22,8 +24,20 @@ export function Setup() {
       <section className="card">
         <h2>Come ti presenti</h2>
         <p className="muted">
-          Gli altri vedono solo questo testo e i tag. Niente nome, niente foto. Non scrivere dati che ti identificano.
+          Gli altri vedono solo nickname, descrizione e interessi. Niente foto profilo. Non usare il tuo nome vero
+          né dati che ti identificano.
         </p>
+        <label className="field">
+          <span>Nickname</span>
+          <input
+            value={nick}
+            maxLength={MAX_NICK}
+            placeholder="Es. Lettrice_errante"
+            autoComplete="off"
+            onChange={(e) => setNick(e.target.value)}
+          />
+          {nick.length > 0 && !isValidNick(nick) && <small className="warn">Almeno {MIN_NICK} caratteri.</small>}
+        </label>
         <label className="field">
           <span>Descrizione</span>
           <textarea
@@ -59,7 +73,7 @@ export function Setup() {
 
         {st.error && <p className="error">{st.error}</p>}
 
-        <button className="primary big" disabled={!desc.trim()} onClick={start}>
+        <button className="primary big" disabled={!desc.trim() || !isValidNick(nick)} onClick={start}>
           Rendimi disponibile
         </button>
       </section>
@@ -69,7 +83,8 @@ export function Setup() {
         <ul>
           <li>Viene creata un'identità temporanea, distrutta quando ti disattivi.</li>
           <li>
-            Esce solo la tua <b>zona</b> (cella di circa 1 km), mai la posizione precisa, e nessuna distanza viene
+            Vedi chi è disponibile entro circa {RADIUS_KM} km. Esce solo la tua <b>zona</b> (cella di circa 1 km),
+            mai la posizione precisa, e nessuna distanza viene
             mostrata agli altri.
           </li>
           <li>Le chat sono cifrate end-to-end. I relay vedono solo pacchetti cifrati, senza sapere chi parla con chi.</li>

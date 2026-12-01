@@ -1,6 +1,6 @@
 # Locate
 
-PWA per incontrare persone vicine (raggio ~1 km). Anonima, senza server proprio, chat cifrate end-to-end.
+PWA per incontrare persone vicine (raggio ~2 km). Anonima, senza server proprio, chat cifrate end-to-end.
 
 ## Avvio
 
@@ -18,16 +18,19 @@ In sviluppo la sessione è raggiungibile dalla console come `window.locate`.
 
 | Fase | Meccanismo |
 |---|---|
-| Identità | Coppia di chiavi Nostr generata a ogni attivazione, distrutta alla disattivazione. |
+| Identità | Coppia di chiavi Nostr generata a ogni attivazione, distrutta alla disattivazione. Nickname obbligatorio (2–24 caratteri, scelto liberamente), visibile nella lista e in chat. |
 | Verifica relay | All'avvio ogni relay viene provato: quelli di presenza devono rimandare indietro un evento effimero, quelli inbox devono conservare e restituire un gift wrap. |
 | Relay di presenza | Scelti con rendezvous hashing sull'area (geohash a 4 caratteri, ~40 km): i primi 3 funzionanti. Tutti nella stessa città usano gli stessi relay senza coordinarsi. |
 | Relay inbox | Scelti con rendezvous hashing sulla chiave del destinatario, da un gruppo **disgiunto** da quello di presenza: chi vede la tua zona non vede con chi parli. |
-| Presenza | Evento effimero kind `20777`, tag `g` = geohash a 6 caratteri (~1.2 × 0.6 km), PoW 12 bit, ogni 20 s. Ascolto della propria cella + 8 vicine. Nessuna distanza mostrata (anti-trilaterazione). |
+| Presenza | Evento effimero kind `20777`, tag `g` = geohash a 6 caratteri (~1.2 × 0.6 km), PoW 12 bit, ogni 20 s. Ascolto di tutte le celle con almeno un punto entro 2 km dalla propria (41–69 celle a seconda della latitudine, filtro `#g` sul relay). Nessuna distanza mostrata (anti-trilaterazione). |
 | Uscita | Annuncio `gone` alla disattivazione e alla chiusura della scheda. |
 | Chat | NIP-17 (kind 14 dentro seal + gift wrap NIP-59, cifratura NIP-44). Contenuti accettati solo dopo "Accetta". |
 | Consegna | Ogni messaggio ha un `mid`: chi riceve risponde `ack`, chi invia ritenta dopo 15 s (max 3 tentativi), poi mostra "Riprova". I doppioni vengono scartati. |
 | Ripresa | Al ritorno in primo piano (dopo 5 s) o al ritorno della rete: nuova iscrizione e nuovo annuncio. I messaggi arrivati nel frattempo restano sui relay inbox. |
-| Foto | Ridotta a 2048 px (EXIF rimossi), cifrata AES-256-GCM con chiave casuale, caricata su Blossom. Link, hash, chiave e IV viaggiano nel messaggio privato. Chi riceve scarica solo da server noti, verifica hash e dimensione, decifra, conferma con `got`; chi invia cancella il file. Cancellazione comunque dopo 10 min o a fine sessione. |
+| Foto | Ridotta a 2048 px (EXIF rimossi), max 10 MB. |
+| Video | MP4, MOV o WebM, max 50 MB e 60 s. Dai file MP4/MOV vengono tolti i metadati (box `udta`, `meta`, `uuid` trasformati in `free` della stessa lunghezza, date azzerate): niente posizione GPS, video identico. |
+| Trasporto foto/video | Cifratura AES-256-GCM con chiave casuale, caricamento su Blossom. Link, hash, chiave, IV e tipo viaggiano nel messaggio privato. Chi riceve scarica solo da server noti, verifica hash e dimensione, decifra, controlla che sia davvero un'immagine o un video, conferma con `got`; chi invia cancella il file. Cancellazione comunque dopo 10 min o a fine sessione. |
+| A tempo (10/20/30 s) | Si apre una sola volta a schermo intero; resta visibile per i secondi scelti (un video almeno per tutta la sua durata), poi il file viene rilasciato dalla memoria. Uscire dall'app lo distrugge subito. Chi invia non conserva l'anteprima e riceve `seen` all'apertura. Screenshot e registrazioni dello schermo non si possono impedire. |
 | Foto (ripiego) | Se nessun server Blossom risponde: versione ≤ 22 KB dentro il messaggio cifrato. |
 | Posizione precisa | Solo in chat, su conferma, con scadenza di 30 min. |
 
@@ -37,7 +40,7 @@ Parametri e liste di relay/server in [src/lib/config.ts](src/lib/config.ts), sce
 
 | Chi | Vede | Non vede |
 |---|---|---|
-| Relay di presenza | IP, zona di ~1 km, descrizione | Con chi parli |
+| Relay di presenza | IP, zona di ~1 km, nickname, descrizione | Con chi parli |
 | Relay inbox | IP, chiave temporanea del destinatario, pacchetti cifrati | Zona, mittente, contenuti |
 | Server Blossom | IP di chi carica e di chi scarica, dato cifrato | Contenuto della foto |
 | L'altra persona | Quello che scrivi o condividi | Il tuo IP |
