@@ -100,11 +100,11 @@ export type State = {
 }
 
 const EMPTY_NET: Net = { checked: 0, healthy: 0, presence: [], listen: [], inbox: [] }
-const PREFS_KEY = 'locate.prefs.v2'
+const PREFS_KEY = 'duepassiqui.prefs'
 
 function loadPrefs(): { profile: Profile; extraRelays: string[] } {
   try {
-    const raw = localStorage.getItem(PREFS_KEY) ?? localStorage.getItem('locate.prefs')
+    const raw = localStorage.getItem(PREFS_KEY) ?? localStorage.getItem('locate.prefs.v2') // vecchio nome dell'app
     if (raw) {
       const p = JSON.parse(raw)
       return {
@@ -209,6 +209,20 @@ class Session {
     const profile = cleanProfile(p)
     this.set({ profile })
     savePrefs(profile, this.state.extraRelays)
+  }
+
+  /**
+   * Modifica del profilo mentre si è attivi: nuovo annuncio subito, così chi è in zona vede
+   * il cambiamento senza aspettare il prossimo giro. Le chat già aperte mantengono il profilo
+   * ricevuto con la richiesta.
+   */
+  updateProfile(p: Profile): string | null {
+    const profile = cleanProfile(p)
+    if (!isValidNick(profile.nick)) return 'Il nickname deve avere almeno 2 caratteri.'
+    if (!profile.description) return 'La descrizione non può essere vuota.'
+    this.setProfile(profile)
+    this.publishPresence()
+    return null
   }
 
   /** Relay aggiuntivi (es. relay di comunità): usati sempre, in tutti i ruoli. */
@@ -847,4 +861,4 @@ class Session {
 export const session = new Session()
 
 // Solo in sviluppo: accesso dalla console per i test manuali.
-if (import.meta.env.DEV) (window as unknown as { locate: Session }).locate = session
+if (import.meta.env.DEV) (window as unknown as { duepassiqui: Session }).duepassiqui = session

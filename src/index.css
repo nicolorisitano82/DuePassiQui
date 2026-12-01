@@ -189,3 +189,83 @@ section > .card + .card { margin-top: 10px; }
   background: rgb(255 255 255 / 0.15); color: #fff; font-weight: 700; font-size: 18px;
 }
 .viewer-hint { position: absolute; bottom: calc(env(safe-area-inset-bottom) + 18px); color: rgb(255 255 255 / 0.6); font-size: 13px; }
+
+/* Più chat: due colonne su schermi larghi */
+.layout { display: grid; grid-template-columns: minmax(340px, 400px) 1fr; height: 100dvh; }
+.side { border-right: 1px solid var(--line); }
+.main { min-width: 0; height: 100dvh; }
+.main .chat { max-width: none; height: 100dvh; }
+.placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; gap: 4px; }
+.placeholder p { margin: 4px 0; }
+.card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.who .push { margin-left: auto; font-weight: 400; }
+.preview { margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.section-title .count { font-weight: 400; margin-left: 6px; }
+
+/* Telefono: barra delle altre chat dentro una chat */
+.switcher {
+  display: flex; gap: 6px; overflow-x: auto; padding: 6px 8px;
+  border-bottom: 1px solid var(--line); background: var(--surface); scrollbar-width: none;
+}
+.switcher::-webkit-scrollbar { display: none; }
+.sw-chip {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid var(--line); border-radius: 99px; padding: 4px 10px 4px 6px; font-size: 13px; white-space: nowrap;
+}
+.sw-chip.visible { padding-left: 10px; color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
+.sw-chip.request { border-color: var(--accent); }
+.live { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); animation: blink 2s infinite; }
+@keyframes blink { 50% { opacity: 0.35; } }
+.icon.back { position: relative; }
+.unread.dot { position: absolute; top: 2px; right: 0; font-size: 10px; padding: 0 5px; }
+
+/* Avvisi per le chat non aperte */
+.toasts {
+  position: fixed; z-index: 40; left: 50%; transform: translateX(-50%);
+  top: calc(env(safe-area-inset-top) + 64px); width: min(420px, calc(100vw - 16px)); /* sotto l'intestazione */
+  display: flex; flex-direction: column; gap: 6px;
+}
+.toast {
+  display: flex; align-items: center; gap: 10px; text-align: left; width: 100%;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18); animation: drop 0.2s ease-out;
+}
+.toast .grow { display: flex; flex-direction: column; min-width: 0; }
+.toast-text { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes drop { from { transform: translateY(-8px); opacity: 0; } }
+
+/* Barra a tab */
+.with-tabs { padding-bottom: calc(env(safe-area-inset-bottom) + 64px); }
+.tabbar {
+  display: flex; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(10px); padding-bottom: env(safe-area-inset-bottom);
+}
+.with-tabs .tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; }
+.with-tabs .tabbar > * { max-width: 213px; }
+.with-tabs .tabbar { justify-content: center; }
+.tab { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 4px 6px; color: var(--muted); }
+.tab.on { color: var(--accent); }
+.tab-icon { position: relative; font-size: 20px; line-height: 1; }
+.tab-emoji { filter: grayscale(1); opacity: 0.7; }
+.tab.on .tab-emoji { filter: none; opacity: 1; }
+.tab-label { font-size: 11px; font-weight: 600; }
+.tab-badge {
+  position: absolute; top: -6px; right: -12px; min-width: 16px; padding: 0 4px; border-radius: 99px;
+  font-size: 10px; font-weight: 700; line-height: 16px; text-align: center;
+  background: var(--line); color: var(--text);
+}
+.tab-badge.hot { background: var(--accent); color: var(--accent-ink); }
+.side { display: flex; flex-direction: column; overflow: hidden; }
+.side-body { flex: 1; overflow-y: auto; }
+
+/* Profilo */
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 8px 0 12px; font-size: 14px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.mono { font-family: ui-monospace, monospace; font-size: 12px; }
+.okmsg { color: var(--ok); font-size: 14px; }
+.danger-btn {
+  width: 100%; margin-top: 8px; padding: 12px; border-radius: 10px; font-weight: 600;
+  color: var(--accent); border: 1px solid var(--accent);
+}
+.danger-btn:hover { background: var(--accent-soft); }

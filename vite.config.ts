@@ -13,8 +13,8 @@ export default defineConfig({
       registerType: 'prompt',
       includeAssets: ['icon.svg'],
       manifest: {
-        name: 'Locate',
-        short_name: 'Locate',
+        name: 'DuePassiQui',
+        short_name: 'DuePassiQui',
         description: 'Incontra persone vicine. Anonimo, decentralizzato, cifrato.',
         lang: 'it',
         start_url: './',

@@ -7,7 +7,7 @@ export const KIND_PRESENCE = 20777
 export const KIND_PROBE = 20779
 
 /** Tag che identifica gli annunci di questa app (evita collisioni con altre app). */
-export const APP_TAG = 'locate-v1'
+export const APP_TAG = 'duepassiqui-v1'
 
 /** Precisione geohash: 6 caratteri ≈ cella 1.2 × 0.6 km. È la zona che pubblichi. */
 export const GEOHASH_PRECISION = 6

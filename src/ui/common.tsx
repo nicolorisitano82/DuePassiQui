@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { session } from '../lib/session'
+import { session, type Conv, type Msg } from '../lib/session'
 
 export function useSession() {
   return useSyncExternalStore(session.subscribe, session.getState)
@@ -31,8 +31,40 @@ export function Badge({ pubkey, size = 40 }: { pubkey: string; size?: number }) 
   )
 }
 
-export function shortId(pubkey: string) {
-  return pubkey.slice(0, 4).toUpperCase()
+/** Schermo largo (tablet orizzontale, desktop): lista e chat affiancate. */
+const WIDE_QUERY = '(min-width: 900px)'
+export function useWide() {
+  return useSyncExternalStore(
+    (fn) => {
+      const mq = window.matchMedia(WIDE_QUERY)
+      mq.addEventListener('change', fn)
+      return () => mq.removeEventListener('change', fn)
+    },
+    () => window.matchMedia(WIDE_QUERY).matches,
+  )
+}
+
+/** Anteprima di un messaggio per liste e avvisi. */
+export function msgPreview(m: Msg | undefined): string {
+  if (!m) return ''
+  if (m.kind === 'text') return m.text
+  if (m.kind === 'loc') return '📍 Posizione'
+  const what = m.media === 'video' ? 'Video' : 'Foto'
+  return m.ttl ? `🔥 ${what} a tempo` : `${m.media === 'video' ? '🎥' : '📷'} ${what}`
+}
+
+/** Ultimo messaggio "vero" (non di sistema) di una conversazione. */
+export function lastMessage(c: Conv): Msg | undefined {
+  for (let i = c.messages.length - 1; i >= 0; i--) if (c.messages[i].from !== 'system') return c.messages[i]
+  return c.messages.at(-1)
+}
+
+/** Messaggi non letti nelle chat diverse da `except`, più le richieste in attesa. */
+export function pendingElsewhere(convs: Record<string, Conv>, except: string | null): number {
+  return Object.values(convs).reduce(
+    (n, c) => (c.pubkey === except ? n : n + (c.status === 'incoming' ? 1 : c.unread)),
+    0,
+  )
 }
 
 export function ago(ts: number) {

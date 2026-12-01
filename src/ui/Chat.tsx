@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { VIEW_TIMERS } from '../lib/config'
 import type { ViewTimer } from '../lib/protocol'
+import type { Tab } from '../App'
 import { session, type Delivery, type Msg } from '../lib/session'
-import { Badge, Tags, useSession, useTick } from './common'
+import { Badge, Tags, msgPreview, lastMessage, pendingElsewhere, useSession, useTick } from './common'
 
 type MediaMsg = Extract<Msg, { kind: 'media' }>
 
-export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
+type ChatProps = {
+  pubkey: string
+  back: () => void
+  openChat: (pk: string) => void
+  goTab: (t: Tab) => void
+  wide?: boolean // lista affiancata: niente freccia indietro né barra delle altre chat
+}
+
+export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps) {
   const st = useSession()
   const conv = st.convs[pubkey]
   const [text, setText] = useState('')
@@ -66,14 +75,17 @@ export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
     setBusy(null)
   }
 
+  const elsewhere = pendingElsewhere(st.convs, pubkey)
   const pickedKind = picked?.type.startsWith('video/') ? 'il video' : 'la foto'
 
   return (
     <div className="chat">
       <header className="chat-head">
-        <button className="icon" onClick={back} aria-label="Indietro">
-          ←
-        </button>
+        {!wide && (
+          <button className="icon back" onClick={back} aria-label="Torna alla lista">
+            ←{elsewhere > 0 && <span className="unread dot">{elsewhere}</span>}
+          </button>
+        )}
         <Badge pubkey={pubkey} size={32} />
         <div className="grow">
           <div className="who">{conv.profile.nick}</div>
@@ -93,6 +105,8 @@ export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
           </div>
         )}
       </header>
+
+      {!wide && <Switcher current={pubkey} openChat={openChat} goTab={goTab} />}
 
       <div className="chat-body">
         <div className="chat-intro">
@@ -171,6 +185,41 @@ export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
         <TimedViewer pubkey={pubkey} m={viewingMsg} onClose={() => setViewing(null)} />
       )}
     </div>
+  )
+}
+
+/**
+ * Barra sotto l'intestazione (telefono): resti visibile, quante persone ci sono in zona
+ * e accesso rapido alle altre chat, con i messaggi non letti.
+ */
+function Switcher({ current, openChat, goTab }: { current: string; openChat: (pk: string) => void; goTab: (t: Tab) => void }) {
+  const st = useSession()
+  const others = Object.values(st.convs)
+    .filter((c) => c.pubkey !== current && c.status !== 'declined')
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+  const nearby = Object.keys(st.peers).length // tutte le persone attive in zona, anche quelle in chat
+  return (
+    <nav className="switcher" aria-label="Altre chat">
+      <button className="sw-chip visible" onClick={() => goTab('peers')} title="Persone in zona">
+        <span className="live" /> Visibile · {nearby} in zona
+      </button>
+      {others.map((c) => (
+        <button
+          key={c.pubkey}
+          className={`sw-chip ${c.status === 'incoming' ? 'request' : ''}`}
+          onClick={() => (c.status === 'incoming' ? goTab('chats') : openChat(c.pubkey))}
+          title={c.status === 'incoming' ? 'Richiesta: apri la tab Chat per accettare' : msgPreview(lastMessage(c))}
+        >
+          <Badge pubkey={c.pubkey} size={18} />
+          {c.profile.nick}
+          {c.status === 'incoming' ? (
+            <span className="unread">!</span>
+          ) : (
+            c.unread > 0 && <span className="unread">{c.unread}</span>
+          )}
+        </button>
+      ))}
+    </nav>
   )
 }
 

@@ -1,15 +1,23 @@
-import { useCallback, useEffect, useState } from 'react'
-import { session } from './lib/session'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Conv } from './lib/session'
 import { Chat } from './ui/Chat'
-import { Nearby } from './ui/Nearby'
+import { ChatsTab, PeersTab } from './ui/Nearby'
+import { ProfileTab } from './ui/Profile'
 import { Setup } from './ui/Setup'
-import { useSession } from './ui/common'
+import { Badge, lastMessage, msgPreview, pendingElsewhere, useSession, useWide } from './ui/common'
+
+type Toast = { id: number; pubkey: string; nick: string; text: string }
+export type Tab = 'peers' | 'chats' | 'profile'
 
 export default function App() {
   const st = useSession()
+  const wide = useWide()
   const [chat, setChat] = useState<string | null>(null)
+  const [tab, setTab] = useState<Tab>('peers')
   const back = useCallback(() => setChat(null), [])
+  const goTab = useCallback((t: Tab) => (setChat(null), setTab(t)), [])
   const on = st.status === 'probing' || st.status === 'locating' || st.status === 'online'
+  const toasts = useChatAlerts(st.convs, chat)
 
   // Mantiene lo schermo acceso mentre si è disponibili (se supportato).
   useEffect(() => {
@@ -26,26 +34,169 @@ export default function App() {
   }, [on])
 
   useEffect(() => {
-    if (!on) setChat(null)
+    if (on) return
+    setChat(null)
+    setTab('peers')
   }, [on])
 
-  if (on && chat) return <Chat pubkey={chat} back={back} />
+  const header = (
+    <header className="top">
+      <div className="brand">
+        <span className="logo" />
+        DuePassiQui
+      </div>
+      <StatusPill />
+    </header>
+  )
 
+  if (!on) {
+    return (
+      <div className="app">
+        {header}
+        <Setup />
+      </div>
+    )
+  }
+
+  const toastLayer = <Toasts toasts={toasts.list} onOpen={(pk) => (toasts.dismissFor(pk), setChat(pk))} />
+
+  const tabContent =
+    tab === 'peers' ? (
+      <PeersTab openChat={setChat} />
+    ) : tab === 'chats' ? (
+      <ChatsTab openChat={setChat} selected={chat} />
+    ) : (
+      <ProfileTab />
+    )
+  const tabBar = <TabBar tab={tab} onTab={goTab} chatOpen={wide ? null : chat} />
+
+  // Schermo largo: colonna con tab a sinistra, chat aperta a destra.
+  if (wide) {
+    return (
+      <div className="layout">
+        <aside className="side">
+          {header}
+          <div className="side-body">{tabContent}</div>
+          {tabBar}
+        </aside>
+        <main className="main">
+          {chat ? (
+            <Chat key={chat} pubkey={chat} back={back} openChat={setChat} goTab={goTab} wide />
+          ) : (
+            <div className="placeholder">
+              <div className="pulse" />
+              <p>Scegli una chat o scrivi a qualcuno nella tua zona.</p>
+              <p className="muted small">Puoi tenere aperte più chat: resti visibile a tutti finché sei attivo.</p>
+            </div>
+          )}
+        </main>
+        {toastLayer}
+      </div>
+    )
+  }
+
+  // Telefono: tab in basso; una chat aperta occupa lo schermo (con la barra delle altre chat).
   return (
-    <div className="app">
-      <header className="top">
-        <div className="brand">
-          <span className="logo" />
-          Locate
+    <>
+      {chat ? (
+        <Chat key={chat} pubkey={chat} back={back} openChat={setChat} goTab={goTab} />
+      ) : (
+        <div className="app with-tabs">
+          {header}
+          {tabContent}
+          {tabBar}
         </div>
-        <StatusPill />
-        {on && (
-          <button className="ghost small" onClick={() => session.deactivate()}>
-            Disattiva
-          </button>
-        )}
-      </header>
-      {on ? <Nearby openChat={setChat} /> : <Setup />}
+      )}
+      {toastLayer}
+    </>
+  )
+}
+
+/** Barra a tab: Vicini (persone in zona), Chat (richieste + non letti), Profilo. */
+function TabBar({ tab, onTab, chatOpen }: { tab: Tab; onTab: (t: Tab) => void; chatOpen: string | null }) {
+  const st = useSession()
+  const nearby = Object.keys(st.peers).filter((pk) => !st.convs[pk]).length
+  const pending = pendingElsewhere(st.convs, chatOpen)
+  const items: { id: Tab; icon: string; label: string; badge?: number; dot?: boolean }[] = [
+    { id: 'peers', icon: '📡', label: 'Vicini', badge: nearby, dot: false },
+    { id: 'chats', icon: '💬', label: 'Chat', badge: pending, dot: true },
+    { id: 'profile', icon: '👤', label: 'Profilo' },
+  ]
+  return (
+    <nav className="tabbar" aria-label="Sezioni">
+      {items.map((it) => (
+        <button
+          key={it.id}
+          className={`tab ${tab === it.id ? 'on' : ''}`}
+          aria-current={tab === it.id ? 'page' : undefined}
+          onClick={() => onTab(it.id)}
+        >
+          <span className="tab-icon" aria-hidden>
+            <span className="tab-emoji">{it.icon}</span>
+            {!!it.badge && <span className={`tab-badge ${it.dot ? 'hot' : ''}`}>{it.badge}</span>}
+          </span>
+          <span className="tab-label">{it.label}</span>
+        </button>
+      ))}
+    </nav>
+  )
+}
+
+/**
+ * Avvisi per le chat non aperte: nuovi messaggi e nuove richieste.
+ * Breve vibrazione sui telefoni che la supportano.
+ */
+function useChatAlerts(convs: Record<string, Conv>, open: string | null) {
+  const prev = useRef<Record<string, { unread: number; status: Conv['status'] }>>({})
+  const [list, setList] = useState<Toast[]>([])
+  const seq = useRef(0)
+
+  useEffect(() => {
+    const fresh: Toast[] = []
+    for (const c of Object.values(convs)) {
+      const before = prev.current[c.pubkey]
+      const isNewRequest = c.status === 'incoming' && before?.status !== 'incoming'
+      const hasNewMsg = c.unread > (before?.unread ?? 0)
+      if (c.pubkey !== open && (isNewRequest || hasNewMsg)) {
+        const text = isNewRequest ? 'Vorrebbe parlarti' : msgPreview(lastMessage(c))
+        fresh.push({ id: ++seq.current, pubkey: c.pubkey, nick: c.profile.nick, text })
+      }
+    }
+    prev.current = Object.fromEntries(Object.values(convs).map((c) => [c.pubkey, { unread: c.unread, status: c.status }]))
+    if (!fresh.length) return
+    setList((l) => [...l.filter((t) => !fresh.some((f) => f.pubkey === t.pubkey)), ...fresh].slice(-3))
+    try {
+      navigator.vibrate?.(60)
+    } catch {
+      /* non supportato */
+    }
+    const ids = fresh.map((t) => t.id)
+    const timer = setTimeout(() => setList((l) => l.filter((t) => !ids.includes(t.id))), 5000)
+    return () => clearTimeout(timer)
+  }, [convs, open])
+
+  // Aprendo una chat spariscono i suoi avvisi.
+  useEffect(() => {
+    if (open) setList((l) => l.filter((t) => t.pubkey !== open))
+  }, [open])
+
+  const dismissFor = (pk: string) => setList((l) => l.filter((t) => t.pubkey !== pk))
+  return { list, dismissFor }
+}
+
+function Toasts({ toasts, onOpen }: { toasts: Toast[]; onOpen: (pk: string) => void }) {
+  if (!toasts.length) return null
+  return (
+    <div className="toasts" role="status" aria-live="polite">
+      {toasts.map((t) => (
+        <button key={t.id} className="toast" onClick={() => onOpen(t.pubkey)}>
+          <Badge pubkey={t.pubkey} size={28} />
+          <span className="grow">
+            <b>{t.nick}</b>
+            <span className="toast-text">{t.text}</span>
+          </span>
+        </button>
+      ))}
     </div>
   )
 }

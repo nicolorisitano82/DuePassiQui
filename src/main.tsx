@@ -8,7 +8,7 @@ import App from './App.tsx'
 // non viene applicato in silenzio, ma solo se l'utente lo accetta.
 const updateSW = registerSW({
   onNeedRefresh() {
-    if (confirm('È disponibile una nuova versione di Locate. Aggiornare ora?')) void updateSW(true)
+    if (confirm('È disponibile una nuova versione di DuePassiQui. Aggiornare ora?')) void updateSW(true)
   },
 })
 

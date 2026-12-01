@@ -1,4 +1,4 @@
-# Locate
+# DuePassiQui
 
 PWA per incontrare persone vicine (raggio ~2 km). Anonima, senza server proprio, chat cifrate end-to-end.
 
@@ -12,7 +12,7 @@ npm run build    # sito statico in dist/ (pubblicabile su qualunque hosting stat
 
 La geolocalizzazione richiede HTTPS (o localhost). Per provare da telefono in rete locale serve un tunnel HTTPS.
 
-In sviluppo la sessione è raggiungibile dalla console come `window.locate`.
+In sviluppo la sessione è raggiungibile dalla console come `window.duepassiqui`.
 
 ## Come funziona
 
