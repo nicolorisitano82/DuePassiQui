@@ -1,0 +1,115 @@
+// Parametri di protocollo. Cambiarli rende l'app incompatibile con altre versioni.
+
+/** Kind effimero (20000-29999): i relay lo inoltrano ma non lo salvano. */
+export const KIND_PRESENCE = 20777
+
+/** Kind effimero usato solo per verificare i relay all'avvio. */
+export const KIND_PROBE = 20779
+
+/** Tag che identifica gli annunci di questa app (evita collisioni con altre app). */
+export const APP_TAG = 'locate-v1'
+
+/** Precisione geohash: 6 caratteri ≈ cella 1.2 × 0.6 km. Cella + 8 vicine ≈ raggio 1 km. */
+export const GEOHASH_PRECISION = 6
+
+/**
+ * Precisione con cui si scelgono i relay di presenza: 4 caratteri ≈ 39 × 19.5 km (una città).
+ * Tutti nella stessa area usano gli stessi relay, senza coordinarsi.
+ */
+export const RELAY_AREA_PRECISION = 4
+
+/** Proof-of-work minima sugli annunci (anti-spam). 12 bit ≈ pochi ms su telefono. */
+export const POW_DIFFICULTY = 12
+
+/** Ogni quanto ripubblicare la presenza (gli eventi effimeri non restano sui relay). */
+export const PRESENCE_INTERVAL_MS = 20_000
+
+/** Dopo quanto un peer non più annunciato sparisce dalla lista. */
+export const PEER_TTL_MS = 50_000
+
+/** Annunci più vecchi di così vengono scartati (alcuni relay li trattengono e li ripetono). */
+export const PRESENCE_MAX_AGE_S = 50
+
+/** Limiti testo. */
+export const MAX_DESCRIPTION = 280
+export const MAX_TAGS = 5
+export const MAX_MESSAGE = 2000
+
+/**
+ * Limite foto inline in base64 (ripiego se nessun server Blossom risponde).
+ * NIP-44 cifra max 64 KB e il messaggio è cifrato due volte (seal + gift wrap).
+ */
+export const MAX_PHOTO_B64 = 22_000
+
+/** Richieste in attesa accettate contemporaneamente (anti-flood). */
+export const MAX_PENDING_REQUESTS = 10
+
+/** Durata predefinita della posizione condivisa. */
+export const LOCATION_SHARE_TTL_MS = 30 * 60_000
+
+// ---------- Relay ----------
+
+/** Quanti relay per ruolo. */
+export const RELAYS_PER_ROLE = 3
+
+/** Tempo massimo per la verifica di un relay all'avvio. */
+export const PROBE_TIMEOUT_MS = 6_000
+
+/**
+ * Due gruppi DISGIUNTI: chi vede la tua zona (presenza) non vede le tue conversazioni (inbox)
+ * e viceversa. Liste verificate il 2026-12-01: inoltrano eventi effimeri e/o conservano
+ * gift wrap (kind 1059) senza autenticazione. Devono essere uguali per tutti i client:
+ * cambiarle equivale a cambiare protocollo.
+ */
+export const PRESENCE_POOL = [
+  'wss://nos.lol',
+  'wss://nostr.mom',
+  'wss://offchain.pub',
+  'wss://relay.snort.social',
+  'wss://nostr.oxtr.dev',
+  'wss://relay.chorus.community',
+]
+
+export const INBOX_POOL = [
+  'wss://nostr.bitcoiner.social',
+  'wss://nostr.data.haus',
+  'wss://nostr.sathoarder.com',
+  'wss://relay.angor.io',
+  'wss://relay.coinos.io',
+  'wss://relay.nos.social',
+  'wss://auth.nostr1.com',
+]
+
+// ---------- Consegna messaggi ----------
+
+/** Attesa della conferma di ricezione prima di reinviare. */
+export const ACK_TIMEOUT_MS = 15_000
+
+/** Tentativi totali di invio di un messaggio. */
+export const MAX_SEND_ATTEMPTS = 3
+
+/** Dopo quanto tempo in background si considera la connessione da rifare. */
+export const RESUME_AFTER_HIDDEN_MS = 5_000
+
+// ---------- Foto via Blossom ----------
+
+/**
+ * Server Blossom che accettano dati cifrati da chiavi anonime (verificati il 2026-12-01).
+ * Chi riceve scarica SOLO da questi host: un link arbitrario permetterebbe all'altra persona
+ * di scoprire il tuo IP con un server suo.
+ */
+export const BLOSSOM_SERVERS = [
+  'https://nostr.download',
+  'https://blossom.yakihonne.com',
+  'https://blossom.data.haus',
+]
+
+/** Lato lungo massimo e qualità della foto. */
+export const PHOTO_MAX_SIDE = 2048
+export const PHOTO_QUALITY = 0.85
+
+/** Dimensione massima accettata in ricezione (dato cifrato). */
+export const MAX_BLOB_BYTES = 10 * 1024 * 1024
+
+/** Se l'altra persona non conferma lo scaricamento, il file viene cancellato comunque. */
+export const BLOB_DELETE_AFTER_MS = 10 * 60_000

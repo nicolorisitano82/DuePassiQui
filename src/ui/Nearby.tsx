@@ -1,0 +1,148 @@
+import { useState } from 'react'
+import type { Conv } from '../lib/session'
+import { session } from '../lib/session'
+import type { Presence } from '../lib/protocol'
+import { Badge, Tags, ago, shortId, useSession, useTick } from './common'
+
+const statusLabel: Record<Conv['status'], string> = {
+  outgoing: 'In attesa di risposta',
+  incoming: 'Vuole parlarti',
+  active: 'Chat attiva',
+  declined: 'Rifiutata',
+  closed: 'Chiusa',
+}
+
+export function Nearby({ openChat }: { openChat: (pk: string) => void }) {
+  const st = useSession()
+  useTick(5000)
+
+  const convs = Object.values(st.convs).sort((a, b) => b.updatedAt - a.updatedAt)
+  const incoming = convs.filter((c) => c.status === 'incoming')
+  const others = convs.filter((c) => c.status !== 'incoming')
+  const peers = Object.values(st.peers)
+    .filter((p) => !st.convs[p.pubkey])
+    .sort((a, b) => b.at - a.at)
+
+  return (
+    <div className="page">
+      {incoming.length > 0 && (
+        <section>
+          <h2 className="section-title">Richieste</h2>
+          {incoming.map((c) => (
+            <div key={c.pubkey} className="card person highlight">
+              <div className="row">
+                <Badge pubkey={c.pubkey} />
+                <div className="grow">
+                  <div className="who">Persona {shortId(c.pubkey)}</div>
+                  <p className="desc">{c.profile.description}</p>
+                  <Tags tags={c.profile.tags} />
+                  {c.messages[0]?.kind === 'text' && <p className="quote">“{c.messages[0].text}”</p>}
+                </div>
+              </div>
+              <div className="actions">
+                <button className="ghost" onClick={() => session.decline(c.pubkey)}>
+                  Rifiuta
+                </button>
+                <button
+                  className="primary"
+                  onClick={async () => {
+                    await session.accept(c.pubkey)
+                    openChat(c.pubkey)
+                  }}
+                >
+                  Accetta
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {others.length > 0 && (
+        <section>
+          <h2 className="section-title">Chat</h2>
+          {others.map((c) => (
+            <button key={c.pubkey} className="card person clickable" onClick={() => openChat(c.pubkey)}>
+              <div className="row">
+                <Badge pubkey={c.pubkey} />
+                <div className="grow">
+                  <div className="who">
+                    Persona {shortId(c.pubkey)}
+                    {c.unread > 0 && <span className="unread">{c.unread}</span>}
+                  </div>
+                  <div className="muted small">{statusLabel[c.status]}</div>
+                </div>
+              </div>
+            </button>
+          ))}
+        </section>
+      )}
+
+      <section>
+        <h2 className="section-title">Nella tua zona</h2>
+        {peers.length === 0 ? (
+          <div className="empty">
+            <div className="pulse" />
+            <p>Nessuno disponibile nel raggio di circa 1 km, per ora.</p>
+            <p className="muted small">Gli annunci si aggiornano ogni 20 secondi. Resta con l'app aperta.</p>
+          </div>
+        ) : (
+          peers.map((p) => <PeerCard key={p.pubkey} peer={p} onSent={() => openChat(p.pubkey)} />)
+        )}
+      </section>
+    </div>
+  )
+}
+
+function PeerCard({ peer, onSent }: { peer: Presence; onSent: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState('')
+  return (
+    <div className="card person">
+      <div className="row">
+        <Badge pubkey={peer.pubkey} />
+        <div className="grow">
+          <div className="who">
+            Persona {shortId(peer.pubkey)} <span className="muted small">· {ago(peer.at)}</span>
+          </div>
+          <p className="desc">{peer.description}</p>
+          <Tags tags={peer.tags} />
+        </div>
+      </div>
+      {open ? (
+        <div className="compose-req">
+          <input
+            autoFocus
+            value={text}
+            maxLength={300}
+            placeholder="Primo messaggio (facoltativo)"
+            onChange={(e) => setText(e.target.value)}
+          />
+          <div className="actions">
+            <button className="ghost" onClick={() => setOpen(false)}>
+              Annulla
+            </button>
+            <button
+              className="primary"
+              onClick={async () => {
+                await session.requestChat(peer.pubkey, text)
+                onSent()
+              }}
+            >
+              Invia richiesta
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="actions">
+          <button className="ghost small" onClick={() => session.block(peer.pubkey)}>
+            Nascondi
+          </button>
+          <button className="primary" onClick={() => setOpen(true)}>
+            Vorrei parlarti
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}

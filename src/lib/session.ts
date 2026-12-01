@@ -1,0 +1,758 @@
+import { SimplePool } from 'nostr-tools/pool'
+import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from 'nostr-tools/pure'
+import { minePow } from 'nostr-tools/nip13'
+import * as nip17 from 'nostr-tools/nip17'
+import {
+  ACK_TIMEOUT_MS,
+  APP_TAG,
+  BLOB_DELETE_AFTER_MS,
+  INBOX_POOL,
+  KIND_PRESENCE,
+  LOCATION_SHARE_TTL_MS,
+  MAX_PENDING_REQUESTS,
+  MAX_SEND_ATTEMPTS,
+  PEER_TTL_MS,
+  POW_DIFFICULTY,
+  PRESENCE_INTERVAL_MS,
+  PRESENCE_POOL,
+  RELAY_AREA_PRECISION,
+  RELAYS_PER_ROLE,
+  RESUME_AFTER_HIDDEN_MS,
+} from './config'
+import { deleteUploaded, downloadDecrypt, isAllowedBlobUrl, uploadEncrypted, type Uploaded } from './blossom'
+import { areaOf, cellOf, preciseFix, watchFix, type Fix } from './geo'
+import { compressPhoto, preparePhoto } from './image'
+import {
+  cleanProfile,
+  decodePayload,
+  encodePayload,
+  leaveContent,
+  parsePresence,
+  presenceContent,
+  type ContentPayload,
+  type Payload,
+  type Presence,
+  type Profile,
+} from './protocol'
+import { pickRelays, probeRelays } from './relays'
+
+// ---------- Stato ----------
+
+export type Delivery = 'sending' | 'sent' | 'delivered' | 'failed'
+type From = 'me' | 'them'
+type Base = { id: string; at: number }
+
+export type Msg =
+  | (Base & { from: From; kind: 'text'; text: string; delivery?: Delivery })
+  | (Base & { from: From; kind: 'loc'; lat: number; lon: number; acc: number; exp: number; delivery?: Delivery })
+  | (Base & {
+      from: From
+      kind: 'img'
+      state: 'loading' | 'ready' | 'failed'
+      url?: string // object URL o data URL
+      note?: string
+      delivery?: Delivery
+    })
+  | (Base & { from: 'system'; kind: 'text'; text: string })
+
+export type ConvStatus = 'outgoing' | 'incoming' | 'active' | 'declined' | 'closed'
+
+export type Conv = {
+  pubkey: string
+  status: ConvStatus
+  profile: Profile
+  messages: Msg[]
+  unread: number
+  updatedAt: number
+}
+
+export type Status = 'idle' | 'probing' | 'locating' | 'online' | 'error'
+
+export type Net = {
+  checked: number // relay verificati
+  healthy: number // relay funzionanti
+  presence: string[] // dove pubblichi la tua presenza
+  listen: string[] // dove ascolti le presenze della tua zona
+  inbox: string[] // dove ricevi i messaggi privati
+}
+
+export type State = {
+  status: Status
+  error: string | null
+  profile: Profile
+  extraRelays: string[]
+  net: Net
+  cell: string | null
+  peers: Record<string, Presence>
+  convs: Record<string, Conv>
+  blocked: string[]
+}
+
+const EMPTY_NET: Net = { checked: 0, healthy: 0, presence: [], listen: [], inbox: [] }
+const PREFS_KEY = 'locate.prefs.v2'
+
+function loadPrefs(): { profile: Profile; extraRelays: string[] } {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY) ?? localStorage.getItem('locate.prefs')
+    if (raw) {
+      const p = JSON.parse(raw)
+      return {
+        profile: cleanProfile({ description: p.profile?.description ?? '', tags: p.profile?.tags ?? [] }),
+        extraRelays: Array.isArray(p.extraRelays) ? p.extraRelays : [],
+      }
+    }
+  } catch {
+    /* storage non disponibile: si usano i default */
+  }
+  return { profile: { description: '', tags: [] }, extraRelays: [] }
+}
+
+function savePrefs(profile: Profile, extraRelays: string[]) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ profile, extraRelays }))
+  } catch {
+    /* ignora */
+  }
+}
+
+const randomHex = (bytes: number) =>
+  Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
+
+let msgCounter = 0
+const localId = () => `l${Date.now()}-${msgCounter++}`
+const uniq = (xs: string[]) => [...new Set(xs)]
+
+type Outgoing = {
+  pubkey: string
+  payload: ContentPayload
+  attempts: number
+  timer?: ReturnType<typeof setTimeout>
+}
+
+// ---------- Sessione ----------
+
+/**
+ * Una sessione = una attivazione. Ogni attivazione usa una coppia di chiavi nuova,
+ * distrutta alla disattivazione: niente tracciamento tra sessioni diverse.
+ *
+ * Relay in due ruoli disgiunti:
+ *  - presenza: scelti dall'area (geohash a 4 caratteri) → tutti nella stessa città usano gli stessi;
+ *  - inbox: scelti dalla chiave del destinatario → chi scrive sa dove consegnare senza chiedere.
+ * Chi vede la tua zona non vede con chi parli, e viceversa.
+ */
+class Session {
+  private state: State
+  private listeners = new Set<() => void>()
+
+  private sk: Uint8Array | null = null
+  private pk: string | null = null
+  private pool: SimplePool | null = null
+  private healthy = new Set<string>()
+  private stopGeo: (() => void) | null = null
+  private presenceSub: { close: () => void } | null = null
+  private inboxSub: { close: () => void } | null = null
+  private timers: number[] = []
+  private seen = new Set<string>()
+  private lastPresenceAt = 0
+  private leftAt = new Map<string, number>()
+  private inboxOf = new Map<string, string[]>()
+  private outbox = new Map<string, Outgoing>()
+  private uploads = new Map<string, { pubkey: string; up: Uploaded; timer: ReturnType<typeof setTimeout> }>()
+  private objectUrls: string[] = []
+  private hiddenAt = 0
+  private epoch = 0 // invalida le operazioni asincrone di una sessione già chiusa
+
+  constructor() {
+    const prefs = loadPrefs()
+    this.state = {
+      status: 'idle',
+      error: null,
+      profile: prefs.profile,
+      extraRelays: prefs.extraRelays,
+      net: EMPTY_NET,
+      cell: null,
+      peers: {},
+      convs: {},
+      blocked: [],
+    }
+  }
+
+  // --- store minimale per React (useSyncExternalStore) ---
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+  getState = () => this.state
+  private set(patch: Partial<State>) {
+    this.state = { ...this.state, ...patch }
+    this.listeners.forEach((fn) => fn())
+  }
+
+  // --- impostazioni ---
+  setProfile(p: Profile) {
+    const profile = cleanProfile(p)
+    this.set({ profile })
+    savePrefs(profile, this.state.extraRelays)
+  }
+
+  /** Relay aggiuntivi (es. relay di comunità): usati sempre, in tutti i ruoli. */
+  setExtraRelays(relays: string[]) {
+    const list = uniq(relays.map((r) => r.trim()).filter((r) => /^wss:\/\/[^\s]+$/.test(r)))
+    this.set({ extraRelays: list })
+    savePrefs(this.state.profile, list)
+  }
+
+  // --- ciclo di vita ---
+  async activate() {
+    if (this.state.status !== 'idle' && this.state.status !== 'error') return
+    if (!this.state.profile.description) {
+      this.set({ status: 'error', error: 'Scrivi una descrizione prima di attivarti.' })
+      return
+    }
+    const epoch = ++this.epoch
+    this.sk = generateSecretKey()
+    this.pk = getPublicKey(this.sk)
+    this.pool = new SimplePool({ enablePing: true, enableReconnect: true })
+    this.seen.clear()
+    this.leftAt.clear()
+    this.inboxOf.clear()
+    this.set({ status: 'probing', error: null, peers: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET })
+
+    // 1. Verifica dei relay: chi non inoltra/conserva gli eventi viene saltato da tutti allo stesso modo.
+    this.healthy = await probeRelays(this.pool, PRESENCE_POOL, INBOX_POOL)
+    if (epoch !== this.epoch) return
+    const okPresence = PRESENCE_POOL.filter((u) => this.healthy.has(u)).length
+    const okInbox = INBOX_POOL.filter((u) => this.healthy.has(u)).length
+    if ((okPresence === 0 || okInbox === 0) && this.state.extraRelays.length === 0) {
+      this.set({ status: 'error', error: 'Nessun relay raggiungibile. Controlla la connessione e riprova.' })
+      this.teardown()
+      return
+    }
+
+    // 2. Inbox: dove gli altri mi scriveranno (deciso dalla mia chiave).
+    const inbox = await this.inboxRelaysFor(this.pk)
+    if (epoch !== this.epoch) return
+    this.set({
+      status: 'locating',
+      net: { ...this.state.net, checked: PRESENCE_POOL.length + INBOX_POOL.length, healthy: this.healthy.size, inbox },
+    })
+    this.subscribeInbox()
+
+    // 3. Posizione → zona → relay di presenza.
+    this.stopGeo = watchFix(
+      (fix) => void this.onFix(fix, epoch),
+      (err) => {
+        this.set({ status: 'error', error: err })
+        this.teardown()
+      },
+    )
+
+    window.addEventListener('pagehide', this.onPageHide)
+    document.addEventListener('visibilitychange', this.onVisibility)
+    window.addEventListener('online', this.resume)
+
+    this.timers.push(
+      window.setInterval(() => this.publishPresence(), PRESENCE_INTERVAL_MS),
+      window.setInterval(() => this.prunePeers(), 5_000),
+    )
+  }
+
+  async deactivate() {
+    const active = Object.values(this.state.convs).filter((c) => c.status === 'active')
+    await Promise.race([
+      Promise.allSettled([
+        ...active.map((c) => this.send(c.pubkey, { t: 'bye' })),
+        ...this.publishPresence(true),
+        ...this.deleteAllUploads(),
+      ]),
+      new Promise((r) => setTimeout(r, 2000)),
+    ])
+    this.teardown()
+    this.set({ status: 'idle', error: null, peers: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET })
+  }
+
+  private teardown() {
+    this.epoch++
+    window.removeEventListener('pagehide', this.onPageHide)
+    document.removeEventListener('visibilitychange', this.onVisibility)
+    window.removeEventListener('online', this.resume)
+    this.outbox.forEach((o) => clearTimeout(o.timer))
+    this.outbox.clear()
+    this.uploads.forEach((u) => clearTimeout(u.timer))
+    this.uploads.clear()
+    this.objectUrls.forEach((u) => URL.revokeObjectURL(u))
+    this.objectUrls = []
+    this.stopGeo?.()
+    this.stopGeo = null
+    this.presenceSub?.close()
+    this.presenceSub = null
+    this.inboxSub?.close()
+    this.inboxSub = null
+    this.timers.forEach((t) => clearInterval(t))
+    this.timers = []
+    this.pool?.destroy()
+    this.pool = null
+    this.sk?.fill(0) // distrugge la chiave in memoria
+    this.sk = null
+    this.pk = null
+  }
+
+  /** Chiusura scheda / ricarica: tentativo di uscita pulita (non garantito, il browser può non attendere). */
+  private onPageHide = () => {
+    this.publishPresence(true)
+    this.deleteAllUploads()
+    Object.values(this.state.convs)
+      .filter((c) => c.status === 'active')
+      .forEach((c) => void this.send(c.pubkey, { t: 'bye' }))
+  }
+
+  /** Ritorno in primo piano dopo un po': i socket potrebbero essere morti, si riparte. */
+  private onVisibility = () => {
+    if (document.visibilityState === 'hidden') this.hiddenAt = Date.now()
+    else if (this.hiddenAt && Date.now() - this.hiddenAt > RESUME_AFTER_HIDDEN_MS) this.resume()
+  }
+
+  private resume = () => {
+    if (!this.pool || !this.pk) return
+    this.subscribeInbox()
+    if (this.state.cell) {
+      this.subscribePresence()
+      this.publishPresence()
+    }
+  }
+
+  // --- relay ---
+  private async inboxRelaysFor(pubkey: string): Promise<string[]> {
+    const cached = this.inboxOf.get(pubkey)
+    if (cached) return cached
+    const picked = await pickRelays(pubkey, INBOX_POOL, this.healthy, RELAYS_PER_ROLE)
+    const list = uniq([...picked, ...this.state.extraRelays])
+    this.inboxOf.set(pubkey, list)
+    return list
+  }
+
+  private async presenceRelaysFor(cell: string): Promise<{ presence: string[]; listen: string[] }> {
+    const area = (c: string) => c.slice(0, RELAY_AREA_PRECISION)
+    const extra = this.state.extraRelays
+    const presence = uniq([...(await pickRelays(area(cell), PRESENCE_POOL, this.healthy, RELAYS_PER_ROLE)), ...extra])
+    // Le 9 celle ascoltate possono cadere in aree diverse (bordo città): si ascoltano i relay di tutte.
+    const areas = uniq(areaOf(cell).map(area))
+    const lists = await Promise.all(areas.map((a) => pickRelays(a, PRESENCE_POOL, this.healthy, RELAYS_PER_ROLE)))
+    const listen = uniq([...lists.flat(), ...extra])
+    return { presence, listen }
+  }
+
+  // --- posizione / presenza ---
+  private async onFix(fix: Fix, epoch: number) {
+    const cell = cellOf(fix)
+    if (cell === this.state.cell) return
+    const { presence, listen } = await this.presenceRelaysFor(cell)
+    if (epoch !== this.epoch) return
+    this.set({ cell, status: 'online', net: { ...this.state.net, presence, listen } })
+    this.subscribePresence()
+    this.publishPresence()
+  }
+
+  private subscribePresence() {
+    if (!this.pool || !this.state.cell) return
+    this.presenceSub?.close()
+    this.presenceSub = this.pool.subscribe(
+      this.state.net.listen,
+      { kinds: [KIND_PRESENCE], '#g': areaOf(this.state.cell), '#t': [APP_TAG] },
+      { onevent: (ev) => this.onPresence(ev) },
+    )
+  }
+
+  private publishPresence(leave = false): Promise<string>[] {
+    if (!this.pool || !this.sk || !this.pk || !this.state.cell) return []
+    this.lastPresenceAt = Date.now()
+    const now = Math.floor(Date.now() / 1000)
+    const mined = minePow(
+      {
+        kind: KIND_PRESENCE,
+        pubkey: this.pk,
+        created_at: now,
+        tags: [
+          ['g', this.state.cell],
+          ['t', APP_TAG],
+          ['expiration', String(now + Math.ceil(PEER_TTL_MS / 1000))],
+        ],
+        content: leave ? leaveContent() : presenceContent(this.state.profile),
+      },
+      POW_DIFFICULTY,
+    )
+    const ev = finalizeEvent(
+      { kind: mined.kind, created_at: mined.created_at, tags: mined.tags, content: mined.content },
+      this.sk,
+    )
+    const pubs = this.pool.publish(this.state.net.presence, ev)
+    pubs.forEach((p) => p.catch(() => {}))
+    return pubs
+  }
+
+  private onPresence(ev: NostrEvent) {
+    if (ev.pubkey === this.pk || this.state.blocked.includes(ev.pubkey)) return
+    const p = parsePresence(ev, Math.floor(Date.now() / 1000))
+    if (!p) return
+    if ('gone' in p) {
+      if ((this.leftAt.get(p.pubkey) ?? 0) >= p.at) return
+      this.leftAt.set(p.pubkey, p.at)
+      if (this.state.peers[p.pubkey]) {
+        const peers = { ...this.state.peers }
+        delete peers[p.pubkey]
+        this.set({ peers })
+      }
+      return
+    }
+    if ((this.leftAt.get(p.pubkey) ?? 0) >= p.at) return // annuncio ripetuto dopo l'uscita
+    const prev = this.state.peers[p.pubkey]
+    if (prev && prev.at >= p.at) return
+    this.set({ peers: { ...this.state.peers, [p.pubkey]: p } })
+    // Nuovo arrivato: ci annunciamo subito, così ci vede senza aspettare il prossimo giro.
+    if (!prev && Date.now() - this.lastPresenceAt > 3_000) this.publishPresence()
+  }
+
+  private prunePeers() {
+    const now = Date.now()
+    const peers = Object.fromEntries(
+      Object.entries(this.state.peers).filter(([, p]) => now - p.at < PEER_TTL_MS),
+    )
+    if (Object.keys(peers).length !== Object.keys(this.state.peers).length) this.set({ peers })
+  }
+
+  // --- messaggi privati: ricezione ---
+  private subscribeInbox() {
+    if (!this.pool || !this.pk) return
+    this.inboxSub?.close()
+    // La chiave è nuova a ogni sessione: tutto ciò che arriva a questo pubkey è per noi.
+    this.inboxSub = this.pool.subscribe(
+      this.state.net.inbox,
+      { kinds: [1059], '#p': [this.pk] },
+      { onevent: (ev) => this.onWrap(ev) },
+    )
+  }
+
+  private onWrap(wrap: NostrEvent) {
+    if (!this.sk || this.seen.has(wrap.id)) return
+    this.seen.add(wrap.id)
+    let rumor
+    try {
+      rumor = nip17.unwrapEvent(wrap, this.sk) // verifica anche che il mittente non sia falsificato
+    } catch {
+      return
+    }
+    if (rumor.kind !== 14 || this.seen.has(rumor.id)) return
+    this.seen.add(rumor.id)
+    const from = rumor.pubkey
+    if (from === this.pk || this.state.blocked.includes(from)) return
+    const payload = decodePayload(rumor.content)
+    if (payload) this.onPayload(from, payload)
+  }
+
+  private onPayload(from: string, p: Payload) {
+    const conv = this.state.convs[from]
+    const at = Date.now()
+
+    if (p.t === 'req') {
+      if (conv?.status === 'outgoing') {
+        // Interesse reciproco: si apre subito.
+        this.updateConv(from, { status: 'active', profile: { description: p.d, tags: p.tags } })
+        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: 'Interesse reciproco: chat aperta.' })
+        if (p.text) this.pushMsg(from, { id: localId(), at, from: 'them', kind: 'text', text: p.text })
+        void this.send(from, { t: 'acc' })
+        return
+      }
+      if (conv) return // già in corso o chiusa
+      const pending = Object.values(this.state.convs).filter((c) => c.status === 'incoming').length
+      if (pending >= MAX_PENDING_REQUESTS) return
+      const messages: Msg[] = p.text ? [{ id: localId(), at, from: 'them', kind: 'text', text: p.text }] : []
+      this.setConv({
+        pubkey: from,
+        status: 'incoming',
+        profile: { description: p.d, tags: p.tags },
+        messages,
+        unread: 1,
+        updatedAt: at,
+      })
+      return
+    }
+
+    if (!conv) return
+
+    switch (p.t) {
+      case 'acc':
+        if (conv.status !== 'outgoing') return
+        this.updateConv(from, { status: 'active' })
+        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: 'Richiesta accettata. Potete scrivervi.' })
+        return
+      case 'dec':
+        if (conv.status !== 'outgoing') return
+        this.updateConv(from, { status: 'declined' })
+        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: 'Richiesta rifiutata.' })
+        return
+      case 'bye':
+        if (conv.status !== 'active') return
+        this.cancelOutbox(from)
+        this.updateConv(from, { status: 'closed' })
+        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: "L'altra persona ha chiuso la chat." })
+        return
+      case 'ack': {
+        const o = this.outbox.get(p.mid)
+        if (!o || o.pubkey !== from) return
+        clearTimeout(o.timer)
+        this.outbox.delete(p.mid)
+        this.updateMsg(from, p.mid, { delivery: 'delivered' })
+        return
+      }
+      case 'got': {
+        const u = this.uploads.get(p.mid)
+        if (u && u.pubkey === from) void this.deleteUpload(p.mid)
+        return
+      }
+    }
+
+    // Contenuti: solo in chat attive. Conferma sempre (anche i doppioni: l'ack precedente può essersi perso).
+    if (conv.status !== 'active') return
+    void this.send(from, { t: 'ack', mid: p.mid })
+    const key = `${from}:${p.mid}`
+    if (this.seen.has(key)) return
+    this.seen.add(key)
+
+    if (p.t === 'msg') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'text', text: p.text })
+    if (p.t === 'loc') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'loc', lat: p.lat, lon: p.lon, acc: p.acc, exp: p.exp })
+    if (p.t === 'img') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'img', state: 'ready', url: p.data })
+    if (p.t === 'blob') void this.receiveBlob(from, p)
+  }
+
+  private async receiveBlob(from: string, p: Extract<Payload, { t: 'blob' }>) {
+    const epoch = this.epoch
+    this.pushMsg(from, { id: p.mid, at: Date.now(), from: 'them', kind: 'img', state: 'loading' })
+    if (!isAllowedBlobUrl(p.url)) {
+      this.updateMsg(from, p.mid, { state: 'failed', note: 'Link foto non consentito.' })
+      return
+    }
+    try {
+      const blob = await downloadDecrypt(p)
+      if (epoch !== this.epoch) return
+      this.updateMsg(from, p.mid, { state: 'ready', url: this.trackUrl(blob) })
+      void this.send(from, { t: 'got', mid: p.mid })
+    } catch (e) {
+      if (epoch === this.epoch) this.updateMsg(from, p.mid, { state: 'failed', note: (e as Error).message })
+    }
+  }
+
+  // --- messaggi privati: invio ---
+
+  /** Cifra (NIP-44), sigilla e incarta (NIP-59) e pubblica sui relay inbox del destinatario. */
+  private async send(to: string, p: Payload): Promise<boolean> {
+    if (!this.pool || !this.sk) return false
+    const pool = this.pool
+    const wrap = nip17.wrapEvent(this.sk, { publicKey: to }, encodePayload(p))
+    const relays = await this.inboxRelaysFor(to)
+    try {
+      await Promise.any(pool.publish(relays, wrap))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Invio con conferma di ricezione e reinvio automatico. */
+  private sendContent(pubkey: string, payload: ContentPayload) {
+    const o: Outgoing = { pubkey, payload, attempts: 0 }
+    this.outbox.set(payload.mid, o)
+    void this.attempt(payload.mid)
+  }
+
+  private async attempt(mid: string) {
+    const o = this.outbox.get(mid)
+    if (!o) return
+    o.attempts++
+    this.updateMsg(o.pubkey, mid, { delivery: 'sending' })
+    const ok = await this.send(o.pubkey, o.payload)
+    if (this.outbox.get(mid) !== o) return // confermato o annullato nel frattempo
+    if (ok) this.updateMsg(o.pubkey, mid, { delivery: 'sent' })
+    o.timer = setTimeout(() => {
+      if (this.outbox.get(mid) !== o) return
+      if (o.attempts < MAX_SEND_ATTEMPTS) void this.attempt(mid)
+      else this.updateMsg(o.pubkey, mid, { delivery: 'failed' }) // resta in outbox per "Riprova"
+    }, ACK_TIMEOUT_MS)
+  }
+
+  retry(pubkey: string, mid: string) {
+    const o = this.outbox.get(mid)
+    if (!o || o.pubkey !== pubkey || this.state.convs[pubkey]?.status !== 'active') return
+    clearTimeout(o.timer)
+    o.attempts = 0
+    void this.attempt(mid)
+  }
+
+  private cancelOutbox(pubkey: string) {
+    for (const [mid, o] of this.outbox) {
+      if (o.pubkey !== pubkey) continue
+      clearTimeout(o.timer)
+      this.outbox.delete(mid)
+      this.updateMsg(pubkey, mid, { delivery: 'failed' })
+    }
+  }
+
+  // --- foto ---
+  private trackUrl(blob: Blob) {
+    const u = URL.createObjectURL(blob)
+    this.objectUrls.push(u)
+    return u
+  }
+
+  private deleteUpload(mid: string): Promise<void> {
+    const u = this.uploads.get(mid)
+    if (!u || !this.sk) return Promise.resolve()
+    clearTimeout(u.timer)
+    this.uploads.delete(mid)
+    return deleteUploaded(u.up, this.sk).catch(() => {})
+  }
+
+  private deleteAllUploads(): Promise<void>[] {
+    return [...this.uploads.keys()].map((mid) => this.deleteUpload(mid))
+  }
+
+  /** Foto: cifrata su Blossom; se nessun server risponde, versione compressa dentro il messaggio. */
+  async sendPhoto(pubkey: string, file: Blob) {
+    if (this.state.convs[pubkey]?.status !== 'active' || !this.sk) return
+    const sk = this.sk
+    const epoch = this.epoch
+    const mid = randomHex(8)
+    const photo = await preparePhoto(file)
+    if (epoch !== this.epoch) return
+    this.pushMsg(pubkey, {
+      id: mid, at: Date.now(), from: 'me', kind: 'img', state: 'loading', url: this.trackUrl(photo), delivery: 'sending',
+    })
+    try {
+      const up = await uploadEncrypted(photo, sk)
+      if (epoch !== this.epoch) return void deleteUploaded(up, sk).catch(() => {})
+      this.uploads.set(mid, { pubkey, up, timer: setTimeout(() => void this.deleteUpload(mid), BLOB_DELETE_AFTER_MS) })
+      this.updateMsg(pubkey, mid, { state: 'ready' })
+      const { url, sha256, size, key, iv } = up
+      this.sendContent(pubkey, { t: 'blob', mid, url, sha256, size, key, iv })
+    } catch {
+      if (epoch !== this.epoch) return
+      try {
+        const data = await compressPhoto(photo)
+        this.updateMsg(pubkey, mid, { state: 'ready', note: 'Server foto non disponibili: inviata versione compressa.' })
+        this.sendContent(pubkey, { t: 'img', mid, data })
+      } catch (e) {
+        this.updateMsg(pubkey, mid, { state: 'failed', note: (e as Error).message, delivery: 'failed' })
+      }
+    }
+  }
+
+  // --- stato conversazioni ---
+  private setConv(c: Conv) {
+    this.set({ convs: { ...this.state.convs, [c.pubkey]: c } })
+  }
+  private updateConv(pubkey: string, patch: Partial<Conv>) {
+    const c = this.state.convs[pubkey]
+    if (c) this.setConv({ ...c, ...patch, updatedAt: Date.now() })
+  }
+  private pushMsg(pubkey: string, m: Msg) {
+    const c = this.state.convs[pubkey]
+    if (!c) return
+    this.setConv({
+      ...c,
+      messages: [...c.messages, m],
+      unread: m.from === 'them' ? c.unread + 1 : c.unread,
+      updatedAt: Date.now(),
+    })
+  }
+  private updateMsg(pubkey: string, id: string, patch: Record<string, unknown>) {
+    const c = this.state.convs[pubkey]
+    if (!c || !c.messages.some((m) => m.id === id)) return
+    const messages = c.messages.map((m) => (m.id === id && m.from !== 'system' ? ({ ...m, ...patch } as Msg) : m))
+    this.setConv({ ...c, messages })
+  }
+  private failNotice(pubkey: string) {
+    this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: 'Invio non riuscito: nessun relay raggiungibile.' })
+  }
+
+  // --- azioni utente ---
+  async requestChat(pubkey: string, text: string) {
+    const peer = this.state.peers[pubkey]
+    if (!peer || this.state.convs[pubkey]) return
+    const at = Date.now()
+    const t = text.trim()
+    this.setConv({
+      pubkey,
+      status: 'outgoing',
+      profile: { description: peer.description, tags: peer.tags },
+      messages: t ? [{ id: localId(), at, from: 'me', kind: 'text', text: t }] : [],
+      unread: 0,
+      updatedAt: at,
+    })
+    const ok = await this.send(pubkey, { t: 'req', d: this.state.profile.description, tags: this.state.profile.tags, text: t })
+    if (!ok) this.failNotice(pubkey)
+  }
+
+  async accept(pubkey: string) {
+    if (this.state.convs[pubkey]?.status !== 'incoming') return
+    this.updateConv(pubkey, { status: 'active' })
+    this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: 'Hai accettato. Potete scrivervi.' })
+    if (!(await this.send(pubkey, { t: 'acc' }))) this.failNotice(pubkey)
+  }
+
+  async decline(pubkey: string) {
+    if (this.state.convs[pubkey]?.status !== 'incoming') return
+    const convs = { ...this.state.convs }
+    delete convs[pubkey]
+    this.set({ convs })
+    await this.send(pubkey, { t: 'dec' })
+  }
+
+  sendText(pubkey: string, text: string) {
+    const t = text.trim()
+    if (!t || this.state.convs[pubkey]?.status !== 'active') return
+    const mid = randomHex(8)
+    this.pushMsg(pubkey, { id: mid, at: Date.now(), from: 'me', kind: 'text', text: t, delivery: 'sending' })
+    this.sendContent(pubkey, { t: 'msg', mid, text: t })
+  }
+
+  async shareLocation(pubkey: string) {
+    if (this.state.convs[pubkey]?.status !== 'active') return
+    let fix: Fix
+    try {
+      fix = await preciseFix()
+    } catch (e) {
+      this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: 'Posizione non disponibile: ' + (e as Error).message })
+      return
+    }
+    const mid = randomHex(8)
+    const exp = Date.now() + LOCATION_SHARE_TTL_MS
+    this.pushMsg(pubkey, { id: mid, at: Date.now(), from: 'me', kind: 'loc', lat: fix.lat, lon: fix.lon, acc: fix.acc, exp, delivery: 'sending' })
+    this.sendContent(pubkey, { t: 'loc', mid, lat: fix.lat, lon: fix.lon, acc: fix.acc, exp })
+  }
+
+  async closeChat(pubkey: string) {
+    const c = this.state.convs[pubkey]
+    if (!c) return
+    this.cancelOutbox(pubkey)
+    if (c.status === 'active') void this.send(pubkey, { t: 'bye' })
+    const convs = { ...this.state.convs }
+    delete convs[pubkey]
+    this.set({ convs })
+  }
+
+  block(pubkey: string) {
+    void this.closeChat(pubkey)
+    const peers = { ...this.state.peers }
+    delete peers[pubkey]
+    this.set({ blocked: [...this.state.blocked, pubkey], peers })
+  }
+
+  markRead(pubkey: string) {
+    const c = this.state.convs[pubkey]
+    if (c && c.unread) this.setConv({ ...c, unread: 0 })
+  }
+}
+
+export const session = new Session()
+
+// Solo in sviluppo: accesso dalla console per i test manuali.
+if (import.meta.env.DEV) (window as unknown as { locate: Session }).locate = session

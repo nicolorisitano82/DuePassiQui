@@ -1,0 +1,197 @@
+import { useEffect, useRef, useState } from 'react'
+import { session, type Delivery, type Msg } from '../lib/session'
+import { Badge, Tags, shortId, useSession, useTick } from './common'
+
+export function Chat({ pubkey, back }: { pubkey: string; back: () => void }) {
+  const st = useSession()
+  const conv = st.convs[pubkey]
+  const [text, setText] = useState('')
+  const [menu, setMenu] = useState(false)
+  const [busy, setBusy] = useState<string | null>(null)
+  const endRef = useRef<HTMLDivElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  useTick(15000)
+
+  useEffect(() => {
+    if (conv?.unread) session.markRead(pubkey)
+    endRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [conv?.messages.length, conv?.unread, pubkey])
+
+  useEffect(() => {
+    if (!conv) back()
+  }, [conv, back])
+
+  if (!conv) return null
+  const active = conv.status === 'active'
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!text.trim()) return
+    session.sendText(pubkey, text)
+    setText('')
+  }
+
+  const onPhoto = async (f: File | undefined) => {
+    if (fileRef.current) fileRef.current.value = ''
+    if (!f) return
+    try {
+      await session.sendPhoto(pubkey, f)
+    } catch (e) {
+      alert((e as Error).message)
+    }
+  }
+
+  const shareLoc = async () => {
+    if (!confirm('Condividere la tua posizione precisa con questa persona per 30 minuti?')) return
+    setBusy('Rilevo la posizione…')
+    await session.shareLocation(pubkey)
+    setBusy(null)
+  }
+
+  return (
+    <div className="chat">
+      <header className="chat-head">
+        <button className="icon" onClick={back} aria-label="Indietro">
+          ←
+        </button>
+        <Badge pubkey={pubkey} size={32} />
+        <div className="grow">
+          <div className="who">Persona {shortId(pubkey)}</div>
+          <div className="muted small">
+            {active ? 'Cifrata end-to-end' : conv.status === 'outgoing' ? 'In attesa che accetti' : 'Non attiva'}
+          </div>
+        </div>
+        <button className="icon" onClick={() => setMenu((m) => !m)} aria-label="Menu">
+          ⋯
+        </button>
+        {menu && (
+          <div className="menu" onClick={() => setMenu(false)}>
+            <button onClick={() => session.closeChat(pubkey)}>Chiudi chat</button>
+            <button className="danger" onClick={() => session.block(pubkey)}>
+              Blocca
+            </button>
+          </div>
+        )}
+      </header>
+
+      <div className="chat-body">
+        <div className="chat-intro">
+          <p className="desc">{conv.profile.description}</p>
+          <Tags tags={conv.profile.tags} />
+        </div>
+        {conv.messages.map((m) => (
+          <Bubble key={m.id} m={m} pubkey={pubkey} />
+        ))}
+        {busy && <div className="sys">{busy}</div>}
+        <div ref={endRef} />
+      </div>
+
+      {active ? (
+        <form className="composer" onSubmit={submit}>
+          <button type="button" className="icon" onClick={shareLoc} title="Condividi posizione" aria-label="Condividi posizione">
+            📍
+          </button>
+          <button
+            type="button"
+            className="icon"
+            onClick={() => fileRef.current?.click()}
+            title="Invia foto"
+            aria-label="Invia foto"
+          >
+            📷
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(e) => onPhoto(e.target.files?.[0])}
+          />
+          <input
+            className="grow"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Scrivi un messaggio"
+            maxLength={2000}
+          />
+          <button className="primary" type="submit" disabled={!text.trim()}>
+            Invia
+          </button>
+        </form>
+      ) : (
+        <div className="composer muted center">
+          {conv.status === 'outgoing' ? 'Potrai scrivere quando accetterà.' : 'Chat terminata.'}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const deliveryLabel: Record<Delivery, string> = {
+  sending: '…',
+  sent: '✓',
+  delivered: '✓✓',
+  failed: '!',
+}
+const deliveryTitle: Record<Delivery, string> = {
+  sending: 'Invio in corso',
+  sent: 'Inviato ai relay',
+  delivered: 'Ricevuto',
+  failed: 'Non consegnato',
+}
+
+function Bubble({ m, pubkey }: { m: Msg; pubkey: string }) {
+  const time = new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  if (m.from === 'system') return <div className="sys">{m.text}</div>
+  return (
+    <div className={`bubble ${m.from}`}>
+      {m.kind === 'text' && <span className="text">{m.text}</span>}
+      {m.kind === 'loc' && <LocBody m={m} />}
+      {m.kind === 'img' && <ImgBody m={m} />}
+      <span className="time">
+        {time}
+        {m.delivery && (
+          <span className={`tick ${m.delivery}`} title={deliveryTitle[m.delivery]}>
+            {' '}
+            {deliveryLabel[m.delivery]}
+          </span>
+        )}
+      </span>
+      {m.delivery === 'failed' && (
+        <button className="link" onClick={() => session.retry(pubkey, m.id)}>
+          Non consegnato · Riprova
+        </button>
+      )}
+    </div>
+  )
+}
+
+function ImgBody({ m }: { m: Extract<Msg, { kind: 'img' }> }) {
+  const mine = m.from === 'me'
+  return (
+    <div className="xfer">
+      {m.url && <img className={m.state === 'loading' ? 'dim' : ''} src={m.url} alt="Foto condivisa" />}
+      {m.state === 'loading' && (
+        <span className="text">📷 {mine ? 'Cifro e carico…' : 'Scarico e decifro…'}</span>
+      )}
+      {m.state === 'failed' && <span className="text">📷 {m.note ?? 'Foto non disponibile.'}</span>}
+      {m.state === 'ready' && m.note && <span className="small muted-on">{m.note}</span>}
+    </div>
+  )
+}
+
+function LocBody({ m }: { m: Extract<Msg, { kind: 'loc' }> }) {
+  const expired = Date.now() > m.exp
+  if (expired) return <span className="text muted">📍 Posizione condivisa (scaduta)</span>
+  const until = new Date(m.exp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const url = `https://www.openstreetmap.org/?mlat=${m.lat.toFixed(6)}&mlon=${m.lon.toFixed(6)}#map=18/${m.lat.toFixed(6)}/${m.lon.toFixed(6)}`
+  return (
+    <span className="text">
+      📍 Posizione ±{Math.round(m.acc)} m · valida fino alle {until}
+      <br />
+      <a href={url} target="_blank" rel="noopener noreferrer">
+        Apri nella mappa
+      </a>
+    </span>
+  )
+}

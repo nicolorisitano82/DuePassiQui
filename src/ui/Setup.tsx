@@ -1,0 +1,89 @@
+import { useState } from 'react'
+import { MAX_DESCRIPTION, MAX_TAGS } from '../lib/config'
+import { session } from '../lib/session'
+import { useSession } from './common'
+
+export function Setup() {
+  const st = useSession()
+  const [desc, setDesc] = useState(st.profile.description)
+  const [tags, setTags] = useState(st.profile.tags.join(', '))
+  const [relays, setRelays] = useState(st.extraRelays.join('\n'))
+
+  const tagList = tags.split(',').map((t) => t.trim()).filter(Boolean)
+
+  const start = () => {
+    session.setProfile({ description: desc, tags: tagList })
+    session.setExtraRelays(relays.split('\n'))
+    void session.activate()
+  }
+
+  return (
+    <div className="page">
+      <section className="card">
+        <h2>Come ti presenti</h2>
+        <p className="muted">
+          Gli altri vedono solo questo testo e i tag. Niente nome, niente foto. Non scrivere dati che ti identificano.
+        </p>
+        <label className="field">
+          <span>Descrizione</span>
+          <textarea
+            value={desc}
+            maxLength={MAX_DESCRIPTION}
+            rows={4}
+            placeholder="Es. Di passaggio in città, mi va un caffè e due chiacchiere su viaggi e fotografia."
+            onChange={(e) => setDesc(e.target.value)}
+          />
+          <small className="muted right">
+            {desc.length}/{MAX_DESCRIPTION}
+          </small>
+        </label>
+        <label className="field">
+          <span>Interessi (max {MAX_TAGS}, separati da virgola)</span>
+          <input
+            value={tags}
+            placeholder="caffè, corsa, inglese"
+            onChange={(e) => setTags(e.target.value)}
+          />
+        </label>
+        {tagList.length > MAX_TAGS && <p className="warn">Verranno usati solo i primi {MAX_TAGS}.</p>}
+
+        <details className="advanced">
+          <summary>Avanzate: relay di comunità</summary>
+          <p className="muted">
+            I relay pubblici vengono scelti in automatico in base alla zona. Qui puoi aggiungere relay tuoi o di
+            un gruppo (uno per riga, wss://): verranno usati sempre, insieme a quelli automatici. Per incontrarsi lì,
+            anche gli altri devono averli aggiunti.
+          </p>
+          <textarea rows={3} value={relays} placeholder="wss://relay.esempio.org" onChange={(e) => setRelays(e.target.value)} />
+        </details>
+
+        {st.error && <p className="error">{st.error}</p>}
+
+        <button className="primary big" disabled={!desc.trim()} onClick={start}>
+          Rendimi disponibile
+        </button>
+      </section>
+
+      <section className="card info">
+        <h3>Cosa succede quando ti attivi</h3>
+        <ul>
+          <li>Viene creata un'identità temporanea, distrutta quando ti disattivi.</li>
+          <li>
+            Esce solo la tua <b>zona</b> (cella di circa 1 km), mai la posizione precisa, e nessuna distanza viene
+            mostrata agli altri.
+          </li>
+          <li>Le chat sono cifrate end-to-end. I relay vedono solo pacchetti cifrati, senza sapere chi parla con chi.</li>
+          <li>
+            Zona e conversazioni passano da relay diversi: chi vede dove sei non vede con chi parli. I relay vedono
+            comunque il tuo indirizzo IP; per nasconderlo usa una VPN o Tor.
+          </li>
+          <li>
+            Posizione precisa e foto si condividono solo dentro una chat, se lo decidi tu. Le foto viaggiano cifrate
+            e l'altra persona non vede il tuo IP.
+          </li>
+          <li>Resti visibile solo finché l'app è aperta.</li>
+        </ul>
+      </section>
+    </div>
+  )
+}
