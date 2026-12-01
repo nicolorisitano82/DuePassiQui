@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Conv } from './lib/session'
+import { session, type Conv } from './lib/session'
 import { Chat } from './ui/Chat'
 import { ChatsTab, PeersTab } from './ui/Nearby'
 import { ProfileTab } from './ui/Profile'
@@ -32,6 +32,11 @@ export default function App() {
       void lock?.release()
     }
   }, [on])
+
+  // Browser riaperto con una sessione salvata: si riprende da soli, chat comprese.
+  useEffect(() => {
+    if (session.hasSaved()) void session.activate()
+  }, [])
 
   useEffect(() => {
     if (on) return
@@ -204,6 +209,7 @@ function Toasts({ toasts, onOpen }: { toasts: Toast[]; onOpen: (pk: string) => v
 function StatusPill() {
   const st = useSession()
   if (st.status === 'probing') return <span className="pill wait">Verifico i relay…</span>
+  if (st.status === 'locating' && st.geoError) return <span className="pill off">Posizione non disponibile</span>
   if (st.status === 'locating') return <span className="pill wait">Cerco posizione…</span>
   if (st.status === 'online') {
     const { net } = st

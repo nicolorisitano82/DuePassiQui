@@ -21,6 +21,15 @@ export function Setup() {
 
   return (
     <div className="page">
+      {st.savedChats > 0 && (
+        <section className="card highlight">
+          <h2>Hai {st.savedChats === 1 ? 'una chat salvata' : `${st.savedChats} chat salvate`}</h2>
+          <p className="muted small">
+            Le riprendi con la stessa identità di prima: i messaggi arrivati mentre l'app era chiusa vengono
+            recuperati.
+          </p>
+        </section>
+      )}
       <section className="card">
         <h2>Come ti presenti</h2>
         <p className="muted">
@@ -74,7 +83,7 @@ export function Setup() {
         {st.error && <p className="error">{st.error}</p>}
 
         <button className="primary big" disabled={!desc.trim() || !isValidNick(nick)} onClick={start}>
-          Rendimi disponibile
+          {st.savedChats > 0 ? 'Riprendi le chat' : 'Rendimi disponibile'}
         </button>
       </section>
 
@@ -82,6 +91,10 @@ export function Setup() {
         <h3>Cosa succede quando ti attivi</h3>
         <ul>
           <li>Viene creata un'identità temporanea, distrutta quando ti disattivi.</li>
+          <li>
+            Se chiudi il browser senza disattivarti, le chat restano salvate su questo dispositivo e riaprendo
+            l'app riprendi da dove eri. Puoi disattivare il salvataggio nel Profilo.
+          </li>
           <li>
             Vedi chi è disponibile entro circa {RADIUS_KM} km. Esce solo la tua <b>zona</b> (cella di circa 1 km),
             mai la posizione precisa, e nessuna distanza viene

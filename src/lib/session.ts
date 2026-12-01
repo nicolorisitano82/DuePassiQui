@@ -39,6 +39,7 @@ import {
   type Profile,
 } from './protocol'
 import { pickRelays, probeRelays } from './relays'
+import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from './store'
 
 // ---------- Stato ----------
 
@@ -97,12 +98,15 @@ export type State = {
   peers: Record<string, Presence>
   convs: Record<string, Conv>
   blocked: string[]
+  remember: boolean // salva chiave e chat nel browser per riprenderle dopo la chiusura
+  geoError: string | null // posizione non disponibile: niente presenza in zona, ma le chat funzionano
+  savedChats: number // chat salvate in attesa di essere riprese (schermata iniziale)
 }
 
 const EMPTY_NET: Net = { checked: 0, healthy: 0, presence: [], listen: [], inbox: [] }
 const PREFS_KEY = 'duepassiqui.prefs'
 
-function loadPrefs(): { profile: Profile; extraRelays: string[] } {
+function loadPrefs(): { profile: Profile; extraRelays: string[]; remember: boolean } {
   try {
     const raw = localStorage.getItem(PREFS_KEY) ?? localStorage.getItem('locate.prefs.v2') // vecchio nome dell'app
     if (raw) {
@@ -114,20 +118,38 @@ function loadPrefs(): { profile: Profile; extraRelays: string[] } {
           tags: p.profile?.tags ?? [],
         }),
         extraRelays: Array.isArray(p.extraRelays) ? p.extraRelays : [],
+        remember: p.remember !== false,
       }
     }
   } catch {
     /* storage non disponibile: si usano i default */
   }
-  return { profile: { nick: '', description: '', tags: [] }, extraRelays: [] }
+  return { profile: { nick: '', description: '', tags: [] }, extraRelays: [], remember: true }
 }
 
-function savePrefs(profile: Profile, extraRelays: string[]) {
+function savePrefs(profile: Profile, extraRelays: string[], remember: boolean) {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ profile, extraRelays }))
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ profile, extraRelays, remember }))
   } catch {
     /* ignora */
   }
+}
+
+/**
+ * Una sola scheda attiva per volta (Web Locks): due schede che riprendono la stessa identità
+ * salvata si sovrascriverebbero a vicenda. Il blocco si libera da solo chiudendo la scheda.
+ * Ritorna la funzione per rilasciarlo, o null se un'altra scheda lo tiene già.
+ */
+function acquireTabLock(): Promise<(() => void) | null> {
+  if (!('locks' in navigator)) return Promise.resolve(() => {})
+  return new Promise((resolve) => {
+    navigator.locks
+      .request('duepassiqui-active', { ifAvailable: true }, (lock) => {
+        if (!lock) return resolve(null)
+        return new Promise<void>((release) => resolve(() => release()))
+      })
+      .catch(() => resolve(() => {}))
+  })
 }
 
 const randomHex = (bytes: number) =>
@@ -172,10 +194,11 @@ class Session {
   private leftAt = new Map<string, number>()
   private inboxOf = new Map<string, string[]>()
   private outbox = new Map<string, Outgoing>()
-  private uploads = new Map<string, { pubkey: string; up: Uploaded; timer: ReturnType<typeof setTimeout> }>()
+  private uploads = new Map<string, { pubkey: string; up: Uploaded; expiresAt: number; timer: ReturnType<typeof setTimeout> }>()
   private objectUrls: string[] = []
   private viewTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private hiddenAt = 0
+  private releaseLock: (() => void) | null = null
   private epoch = 0 // invalida le operazioni asincrone di una sessione già chiusa
 
   constructor() {
@@ -190,6 +213,9 @@ class Session {
       peers: {},
       convs: {},
       blocked: [],
+      remember: prefs.remember,
+      geoError: null,
+      savedChats: prefs.remember ? savedChatCount() : 0,
     }
   }
 
@@ -202,13 +228,54 @@ class Session {
   private set(patch: Partial<State>) {
     this.state = { ...this.state, ...patch }
     this.listeners.forEach((fn) => fn())
+    if (patch.convs || patch.blocked) this.scheduleSave()
+  }
+
+  // --- persistenza ---
+  private saveTimer: ReturnType<typeof setTimeout> | undefined
+
+  private scheduleSave() {
+    if (!this.state.remember || !this.sk) return
+    clearTimeout(this.saveTimer)
+    this.saveTimer = setTimeout(() => this.saveNow(), 400)
+  }
+
+  private saveNow() {
+    clearTimeout(this.saveTimer)
+    if (!this.state.remember || !this.sk) return
+    saveSession({
+      sk: this.sk,
+      convs: this.state.convs,
+      blocked: this.state.blocked,
+      seen: this.seen,
+      outbox: [...this.outbox].map(([mid, o]) => ({ mid, pubkey: o.pubkey, payload: o.payload })),
+      uploads: [...this.uploads].map(([mid, u]) => ({
+        mid, pubkey: u.pubkey, up: u.up, expiresAt: u.expiresAt,
+      })),
+    })
+  }
+
+  /** Attiva/disattiva il salvataggio delle chat su questo dispositivo. */
+  setRemember(remember: boolean) {
+    this.set({ remember })
+    savePrefs(this.state.profile, this.state.extraRelays, remember)
+    if (remember) this.saveNow()
+    else {
+      clearSession()
+      this.set({ savedChats: 0 })
+    }
+  }
+
+  /** Sessione salvata da riprendere (chiave + chat). */
+  hasSaved() {
+    return this.state.remember && loadSession() !== null
   }
 
   // --- impostazioni ---
   setProfile(p: Profile) {
     const profile = cleanProfile(p)
     this.set({ profile })
-    savePrefs(profile, this.state.extraRelays)
+    savePrefs(profile, this.state.extraRelays, this.state.remember)
   }
 
   /**
@@ -229,7 +296,7 @@ class Session {
   setExtraRelays(relays: string[]) {
     const list = uniq(relays.map((r) => r.trim()).filter((r) => /^wss:\/\/[^\s]+$/.test(r)))
     this.set({ extraRelays: list })
-    savePrefs(this.state.profile, list)
+    savePrefs(this.state.profile, list, this.state.remember)
   }
 
   // --- ciclo di vita ---
@@ -244,13 +311,26 @@ class Session {
       return
     }
     const epoch = ++this.epoch
-    this.sk = generateSecretKey()
+    this.set({ status: 'probing', error: null })
+    const release = await acquireTabLock()
+    if (epoch !== this.epoch) return release?.()
+    if (!release) {
+      this.set({ status: 'error', error: 'DuePassiQui è già attiva in un\'altra scheda o finestra di questo browser.' })
+      return
+    }
+    this.releaseLock = release
+    // Sessione salvata (browser chiuso senza disattivarsi): stessa chiave, stesse chat.
+    const saved = this.state.remember ? loadSession() : null
+    this.sk = saved ? fromHex(saved.sk) : generateSecretKey()
     this.pk = getPublicKey(this.sk)
     this.pool = new SimplePool({ enablePing: true, enableReconnect: true })
-    this.seen.clear()
+    this.seen = new Set(saved?.seen ?? [])
     this.leftAt.clear()
     this.inboxOf.clear()
-    this.set({ status: 'probing', error: null, peers: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET })
+    this.set({
+      status: 'probing', error: null, geoError: null, peers: {}, cell: null, net: EMPTY_NET, savedChats: 0,
+      convs: saved?.convs ?? {}, blocked: saved?.blocked ?? [],
+    })
 
     // 1. Verifica dei relay: chi non inoltra/conserva gli eventi viene saltato da tutti allo stesso modo.
     this.healthy = await probeRelays(this.pool, PRESENCE_POOL, INBOX_POOL)
@@ -271,15 +351,11 @@ class Session {
       net: { ...this.state.net, checked: PRESENCE_POOL.length + INBOX_POOL.length, healthy: this.healthy.size, inbox },
     })
     this.subscribeInbox()
+    if (saved) this.restorePending(saved)
+    this.saveNow()
 
-    // 3. Posizione → zona → relay di presenza.
-    this.stopGeo = watchFix(
-      (fix) => void this.onFix(fix, epoch),
-      (err) => {
-        this.set({ status: 'error', error: err })
-        this.teardown()
-      },
-    )
+    // 3. Posizione → zona → relay di presenza. Senza posizione le chat continuano a funzionare.
+    this.startGeo(epoch)
 
     window.addEventListener('pagehide', this.onPageHide)
     document.addEventListener('visibilitychange', this.onVisibility)
@@ -289,6 +365,39 @@ class Session {
       window.setInterval(() => this.publishPresence(), PRESENCE_INTERVAL_MS),
       window.setInterval(() => this.prunePeers(), 5_000),
     )
+  }
+
+  private startGeo(epoch: number) {
+    this.stopGeo?.()
+    this.stopGeo = watchFix(
+      (fix) => void this.onFix(fix, epoch),
+      (err) => {
+        if (epoch === this.epoch) this.set({ geoError: err })
+      },
+    )
+  }
+
+  /** Nuovo tentativo di leggere la posizione (dopo aver concesso il permesso). */
+  retryLocation() {
+    if (!this.pool) return
+    this.set({ geoError: null })
+    this.startGeo(this.epoch)
+  }
+
+  /** Dopo la ripresa: reinvia i messaggi non confermati e cancella i file scaduti dal server. */
+  private restorePending(saved: NonNullable<ReturnType<typeof loadSession>>) {
+    for (const o of saved.outbox) {
+      if (this.state.convs[o.pubkey]?.status !== 'active') continue
+      this.outbox.set(o.mid, { pubkey: o.pubkey, payload: o.payload, attempts: 0 })
+      void this.attempt(o.mid)
+    }
+    for (const u of saved.uploads) {
+      const left = u.expiresAt - Date.now()
+      this.uploads.set(u.mid, {
+        pubkey: u.pubkey, up: u.up, expiresAt: u.expiresAt,
+        timer: setTimeout(() => void this.deleteUpload(u.mid), Math.max(0, left)),
+      })
+    }
   }
 
   async deactivate() {
@@ -301,12 +410,15 @@ class Session {
       ]),
       new Promise((r) => setTimeout(r, 2000)),
     ])
+    clearSession() // "Disattiva" cancella tutto: chiave, chat, file in sospeso
     this.teardown()
-    this.set({ status: 'idle', error: null, peers: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET })
+    this.set({ status: 'idle', error: null, peers: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET, savedChats: 0 })
   }
 
   private teardown() {
     this.epoch++
+    this.releaseLock?.()
+    this.releaseLock = null
     window.removeEventListener('pagehide', this.onPageHide)
     document.removeEventListener('visibilitychange', this.onVisibility)
     window.removeEventListener('online', this.resume)
@@ -333,9 +445,17 @@ class Session {
     this.pk = null
   }
 
-  /** Chiusura scheda / ricarica: tentativo di uscita pulita (non garantito, il browser può non attendere). */
+  /**
+   * Chiusura scheda / ricarica (tentativo, il browser può non attendere).
+   * Si sparisce sempre dalla zona. Con "Ricorda le chat" le chat restano aperte per la ripresa;
+   * senza, si chiudono come con "Disattiva".
+   */
   private onPageHide = () => {
     this.publishPresence(true)
+    if (this.state.remember) {
+      this.saveNow()
+      return
+    }
     this.deleteAllUploads()
     Object.values(this.state.convs)
       .filter((c) => c.status === 'active')
@@ -384,7 +504,7 @@ class Session {
     if (cell === this.state.cell) return
     const { presence, listen } = await this.presenceRelaysFor(cell)
     if (epoch !== this.epoch) return
-    this.set({ cell, status: 'online', net: { ...this.state.net, presence, listen } })
+    this.set({ cell, status: 'online', geoError: null, net: { ...this.state.net, presence, listen } })
     this.subscribePresence()
     this.publishPresence()
   }
@@ -724,7 +844,10 @@ class Session {
       const up = await uploadEncrypted(prepared, sk)
       if (epoch !== this.epoch) return void deleteUploaded(up, sk).catch(() => {})
       // I file restano sul server al massimo BLOB_DELETE_AFTER_MS anche se nessuno li scarica.
-      this.uploads.set(mid, { pubkey, up, timer: setTimeout(() => void this.deleteUpload(mid), BLOB_DELETE_AFTER_MS) })
+      this.uploads.set(mid, {
+        pubkey, up, expiresAt: Date.now() + BLOB_DELETE_AFTER_MS,
+        timer: setTimeout(() => void this.deleteUpload(mid), BLOB_DELETE_AFTER_MS),
+      })
       this.updateMsg(pubkey, mid, { state: 'ready' })
       const { url: link, sha256, size, key, iv, mime } = up
       this.sendContent(pubkey, { t: 'blob', mid, url: link, sha256, size, key, iv, mime, ...extra })

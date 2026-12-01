@@ -33,6 +33,9 @@ In sviluppo la sessione è raggiungibile dalla console come `window.duepassiqui`
 | A tempo (10/20/30 s) | Si apre una sola volta a schermo intero; resta visibile per i secondi scelti (un video almeno per tutta la sua durata), poi il file viene rilasciato dalla memoria. Uscire dall'app lo distrugge subito. Chi invia non conserva l'anteprima e riceve `seen` all'apertura. Screenshot e registrazioni dello schermo non si possono impedire. |
 | Foto (ripiego) | Se nessun server Blossom risponde: versione ≤ 22 KB dentro il messaggio cifrato. |
 | Posizione precisa | Solo in chat, su conferma, con scadenza di 30 min. |
+| Persistenza | Con "Ricorda le chat" (predefinito, disattivabile nel Profilo) chiave temporanea, chat, messaggi in sospeso e file da cancellare vengono salvati in `localStorage`. Chiudendo il browser si sparisce dalla zona ma le chat restano aperte; riaprendo l'app riprende da sola, recupera dai relay i messaggi arrivati nel frattempo e reinvia quelli non confermati. Foto, video e contenuti a tempo non vengono salvati. Sessioni salvate più vecchie di 7 giorni vengono scartate. "Disattiva" cancella tutto. |
+| Una scheda sola | Web Locks: l'app può essere attiva in una sola scheda per volta, perché due schede con la stessa identità salvata si sovrascriverebbero. |
+| Senza posizione | Se la posizione non è disponibile (permesso negato) non si è visibili in zona, ma le chat funzionano; "Riprova" riavvia la geolocalizzazione. |
 
 Parametri e liste di relay/server in [src/lib/config.ts](src/lib/config.ts), scelta e verifica relay in [src/lib/relays.ts](src/lib/relays.ts), foto in [src/lib/blossom.ts](src/lib/blossom.ts), protocollo in [src/lib/protocol.ts](src/lib/protocol.ts), logica in [src/lib/session.ts](src/lib/session.ts).
 
@@ -44,6 +47,7 @@ Parametri e liste di relay/server in [src/lib/config.ts](src/lib/config.ts), sce
 | Relay inbox | IP, chiave temporanea del destinatario, pacchetti cifrati | Zona, mittente, contenuti |
 | Server Blossom | IP di chi carica e di chi scarica, dato cifrato | Contenuto della foto |
 | L'altra persona | Quello che scrivi o condividi | Il tuo IP |
+| Chi usa il tuo dispositivo | Con "Ricorda le chat" attivo: chat salvate e chiave temporanea | Foto, video, contenuti a tempo |
 
 ## Limiti noti
 

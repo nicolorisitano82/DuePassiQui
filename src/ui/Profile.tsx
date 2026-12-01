@@ -73,9 +73,19 @@ export function ProfileTab() {
           <dd className="mono">{net.inbox.map(host).join(', ') || '—'}</dd>
         </dl>
         <p className="muted small">
-          Identità temporanea: alla disattivazione la chiave viene distrutta, le chat si chiudono e chi è in zona
-          non ti vede più.
+          Identità temporanea: con "Disattiva" la chiave e le chat salvate vengono cancellate, le chat si chiudono
+          e chi è in zona non ti vede più.
         </p>
+        <label className="toggle">
+          <input type="checkbox" checked={st.remember} onChange={(e) => session.setRemember(e.target.checked)} />
+          <span>
+            <b>Ricorda le chat su questo dispositivo</b>
+            <span className="muted small">
+              Chiudendo il browser chat e identità restano salvate e riaprendo riprendi da dove eri. Chi usa
+              questo dispositivo può leggerle. Foto, video e contenuti a tempo non vengono salvati.
+            </span>
+          </span>
+        </label>
         <button className="danger-btn" onClick={() => session.deactivate()}>
           Disattiva e chiudi tutte le chat
         </button>

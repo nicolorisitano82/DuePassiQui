@@ -24,6 +24,20 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
 
   return (
     <div className="page">
+      {st.geoError && (
+        <section className="card highlight">
+          <h2>Non sei visibile in zona</h2>
+          <p className="muted small">
+            {st.geoError} Le chat già aperte continuano a funzionare. Consenti la posizione nelle impostazioni
+            del browser e riprova.
+          </p>
+          <div className="actions">
+            <button className="primary" onClick={() => session.retryLocation()}>
+              Riprova
+            </button>
+          </div>
+        </section>
+      )}
       <section>
         <h2 className="section-title">
           Nella tua zona <span className="count">{peers.length}</span>
