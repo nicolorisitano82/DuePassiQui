@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { RADIUS_OPTIONS } from '../lib/config'
 import type { Radius } from '../lib/protocol'
 import { session, type Conv, type Msg } from '../lib/session'
+import { browserLang, setLangPref, tr, useI18n, type LangPref } from '../i18n'
 
 export function useSession() {
   return useSyncExternalStore(session.subscribe, session.getState)
@@ -50,9 +51,10 @@ export function useWide() {
 export function msgPreview(m: Msg | undefined): string {
   if (!m) return ''
   if (m.kind === 'text') return m.text
-  if (m.kind === 'loc') return '📍 Posizione'
-  const what = m.media === 'video' ? 'Video' : 'Foto'
-  return m.ttl ? `🔥 ${what} a tempo` : `${m.media === 'video' ? '🎥' : '📷'} ${what}`
+  const c = tr().common
+  if (m.kind === 'loc') return c.location
+  const what = m.media === 'video' ? c.video : c.photo
+  return m.ttl ? c.timed(what) : `${m.media === 'video' ? '🎥' : '📷'} ${what}`
 }
 
 /** Ultimo messaggio "vero" (non di sistema) di una conversazione. */
@@ -72,7 +74,7 @@ export function pendingElsewhere(convs: Record<string, Conv>, except: string | n
 /** Scelta della distanza: 1, 2, 5 o 10 km. */
 export function RadiusPicker({ value, onChange }: { value: Radius; onChange: (r: Radius) => void }) {
   return (
-    <div className="radius" role="radiogroup" aria-label="Distanza">
+    <div className="radius" role="radiogroup" aria-label={tr().common.distance}>
       {RADIUS_OPTIONS.map((r) => (
         <button
           key={r}
@@ -90,10 +92,38 @@ export function RadiusPicker({ value, onChange }: { value: Radius; onChange: (r:
 }
 
 export function ago(ts: number) {
+  const c = tr().common
   const s = Math.max(0, Math.round((Date.now() - ts) / 1000))
-  if (s < 10) return 'ora'
-  if (s < 60) return `${s}s fa`
-  return `${Math.round(s / 60)} min fa`
+  if (s < 10) return c.now
+  if (s < 60) return c.secAgo(s)
+  return c.minAgo(Math.round(s / 60))
+}
+
+/** Scelta della lingua: automatica (dal browser), italiano, inglese. */
+export function LangPicker() {
+  const { pref, t } = useI18n()
+  const auto = browserLang()
+  const opts: { id: LangPref; label: string }[] = [
+    { id: 'auto', label: t.lang.auto(auto === 'it' ? t.lang.it : t.lang.en) },
+    { id: 'it', label: t.lang.it },
+    { id: 'en', label: t.lang.en },
+  ]
+  return (
+    <div className="radius" role="radiogroup" aria-label={t.lang.label}>
+      {opts.map((o) => (
+        <button
+          key={o.id}
+          type="button"
+          role="radio"
+          aria-checked={pref === o.id}
+          className={`chip ${pref === o.id ? 'on' : ''}`}
+          onClick={() => setLangPref(o.id)}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
 }
 
 export function Tags({ tags }: { tags: string[] }) {

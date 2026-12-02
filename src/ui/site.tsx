@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { getConsent, onConsent, startConsent } from '../lib/consent'
+import { useI18n } from '../i18n'
 import { DEFAULT_CONFIG, loadSiteConfig, type AdSize, type SiteConfig } from '../lib/siteConfig'
 
 // ---------- Stato del sito: configurazione e consenso ----------
@@ -44,6 +45,7 @@ const dims = (s: AdSize) => {
  */
 export function AdBanner({ className = '' }: { className?: string }) {
   const { config, consent } = useSite()
+  const { t } = useI18n()
   const ref = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
 
@@ -68,7 +70,7 @@ export function AdBanner({ className = '' }: { className?: string }) {
           <iframe
             key={size}
             src={`./ad.html?size=${size}`}
-            title="Pubblicità"
+            title={t.common.ad}
             width={w}
             height={h}
             scrolling="no"
@@ -76,7 +78,7 @@ export function AdBanner({ className = '' }: { className?: string }) {
             referrerPolicy="origin"
             sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
           />
-          <span className="ad-label">Pubblicità</span>
+          <span className="ad-label">{t.common.ad}</span>
         </div>
       )}
     </div>

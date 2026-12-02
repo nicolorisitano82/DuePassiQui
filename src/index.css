@@ -298,3 +298,5 @@ section > .card + .card { margin-top: 10px; }
 /* Scelta del timer: quattro pulsanti sempre su una riga, anche a 320 px */
 .timer-row { flex-wrap: nowrap; }
 .timer-row .chip { flex: 1 1 0; min-width: 0; padding: 10px 4px; font-size: 14px; white-space: nowrap; text-align: center; }
+.lang-row { display: flex; justify-content: center; }
+.lang-row .radius { justify-content: center; }

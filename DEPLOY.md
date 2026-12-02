@@ -70,6 +70,7 @@ Se dopo il caricamento compare una pagina bianca o un errore:
 
 | Sintomo | Causa probabile | Cosa fare |
 |---|---|---|
+| Da http non passa a https | Altervista ignora redirect e intestazioni del `.htaccess` (verificato) | Nessuna azione: lo fa la pagina stessa con un piccolo script. Se nel pannello c'è un'opzione "forza HTTPS", attivala |
 | Errore 500 | Il server non accetta una riga di `.htaccess` | Rinomina `.htaccess` in `htaccess.txt` e riprova; poi segnalami l'errore |
 | Il sito non si apre in https / redirect infinito | HTTPS non attivo sul sito | Attiva HTTPS nel pannello; nel frattempo togli il blocco `mod_rewrite` dal `.htaccess` |
 | Pagina di benvenuto di Altervista | `index.php` di default ancora presente | Cancellalo |
@@ -110,6 +111,9 @@ Se dopo il caricamento compare una pagina bianca o un errore:
    L'app li nasconde (allungavano la pagina e spostavano chat e tab sul telefono): conviene disattivarli
    anche nel pannello. Privacy policy, cookie policy e preferenze restano nei link dell'app.
 4. Imposta il dominio `duepassiqui.altervista.org` tra i siti autorizzati del widget.
+5. **Lingue del banner:** l'app è in italiano e inglese (in base al browser). Il banner del consenso
+   invece è nella lingua configurata su Iubenda: aggiungi l'inglese nel pannello del widget, così chi usa
+   l'app in inglese vede anche il consenso in inglese.
 
 Il banner pubblicitario gira isolato: non può leggere chat, chiave o posizione. Iubenda invece gira nella
 pagina (serve per mostrare il consenso), quindi è l'unico codice esterno con accesso all'app.

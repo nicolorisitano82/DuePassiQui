@@ -3,6 +3,7 @@ import { createDeleteAuth, createUploadAuth, encodeAuthorizationHeader } from 'n
 import { BLOSSOM_SERVERS } from './config'
 import { isVideoMime, maxBytesFor, type MediaMime } from './protocol'
 import { probeVideo } from './video'
+import { tr } from '../i18n'
 
 /**
  * Foto e video cifrati su server Blossom.
@@ -64,7 +65,7 @@ export async function uploadEncrypted(plain: Blob, sk: Uint8Array): Promise<Uplo
       errors.push(`${new URL(server).host}: ${(e as Error).message}`)
     }
   }
-  throw new Error('Nessun server foto disponibile (' + errors.join('; ') + ')')
+  throw new Error(tr().err.noMediaServer + ' (' + errors.join('; ') + ')')
 }
 
 /** Cancella il file dal server (a trasferimento confermato, a timeout o a fine sessione). */
@@ -91,15 +92,15 @@ export function isAllowedBlobUrl(url: string): boolean {
 
 /** Scarica con limite di dimensione, verifica l'hash, decifra e controlla che il contenuto sia valido. */
 export async function downloadDecrypt(ref: BlobRef, onProgress?: (fraction: number) => void): Promise<Blob> {
-  if (!isAllowedBlobUrl(ref.url)) throw new Error('Link non consentito.')
-  if (ref.size <= 0 || ref.size > maxBytesFor(ref.mime)) throw new Error('File troppo grande.')
+  if (!isAllowedBlobUrl(ref.url)) throw new Error(tr().err.linkNotAllowed)
+  if (ref.size <= 0 || ref.size > maxBytesFor(ref.mime)) throw new Error(tr().err.fileTooBig)
   const video = isVideoMime(ref.mime)
   const res = await fetch(ref.url, {
     signal: AbortSignal.timeout(video ? 300_000 : 60_000),
     referrerPolicy: 'no-referrer',
     credentials: 'omit',
   })
-  if (!res.ok || !res.body) throw new Error(`Scaricamento non riuscito (${res.status}).`)
+  if (!res.ok || !res.body) throw new Error(tr().err.download(res.status))
 
   // Lettura a blocchi con limite: non ci si fida del Content-Length.
   const reader = res.body.getReader()
@@ -110,21 +111,21 @@ export async function downloadDecrypt(ref: BlobRef, onProgress?: (fraction: numb
     if (done) break
     if (got + value.byteLength > ref.size) {
       await reader.cancel()
-      throw new Error('Dati oltre la dimensione annunciata.')
+      throw new Error(tr().err.oversize)
     }
     buf.set(value, got)
     got += value.byteLength
     onProgress?.(got / ref.size)
   }
-  if (got !== ref.size) throw new Error('File incompleto.')
-  if ((await sha256Hex(buf.buffer)) !== ref.sha256) throw new Error('File alterato (hash diverso).')
+  if (got !== ref.size) throw new Error(tr().err.incomplete)
+  if ((await sha256Hex(buf.buffer)) !== ref.sha256) throw new Error(tr().err.tampered)
 
   const key = await crypto.subtle.importKey('raw', unb64(ref.key), 'AES-GCM', false, ['decrypt'])
   let plain: ArrayBuffer
   try {
     plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(ref.iv) }, key, buf)
   } catch {
-    throw new Error('File non decifrabile.')
+    throw new Error(tr().err.undecryptable)
   }
   const blob = new Blob([plain], { type: ref.mime })
   if (video) {
@@ -133,7 +134,7 @@ export async function downloadDecrypt(ref: BlobRef, onProgress?: (fraction: numb
     try {
       ;(await createImageBitmap(blob)).close()
     } catch {
-      throw new Error("Il file ricevuto non è un'immagine.")
+      throw new Error(tr().err.notImage)
     }
   }
   return blob

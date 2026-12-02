@@ -45,6 +45,7 @@ import {
 } from './protocol'
 import { pickRelays, probeRelays } from './relays'
 import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from './store'
+import { tr } from '../i18n'
 
 // ---------- Stato ----------
 
@@ -362,8 +363,8 @@ class Session {
    */
   updateProfile(p: Profile): string | null {
     const profile = cleanProfile(p)
-    if (!isValidNick(profile.nick)) return 'Il nickname deve avere almeno 2 caratteri.'
-    if (!profile.description) return 'La descrizione non può essere vuota.'
+    if (!isValidNick(profile.nick)) return tr().err.nickShort
+    if (!profile.description) return tr().err.descEmpty
     this.setProfile(profile)
     this.set({ nickSuffix: null, nickClash: null }) // nuovo nickname: si ricontrolla da capo
     this.publishPresence()
@@ -381,11 +382,11 @@ class Session {
   async activate() {
     if (this.state.status !== 'idle' && this.state.status !== 'error') return
     if (!isValidNick(this.state.profile.nick)) {
-      this.set({ status: 'error', error: 'Scegli un nickname (almeno 2 caratteri) prima di attivarti.' })
+      this.set({ status: 'error', error: tr().err.needNick })
       return
     }
     if (!this.state.profile.description) {
-      this.set({ status: 'error', error: 'Scrivi una descrizione prima di attivarti.' })
+      this.set({ status: 'error', error: tr().err.needDesc })
       return
     }
     const epoch = ++this.epoch
@@ -393,7 +394,7 @@ class Session {
     const release = await acquireTabLock()
     if (epoch !== this.epoch) return release?.()
     if (!release) {
-      this.set({ status: 'error', error: 'DuePassiQui è già attiva in un\'altra scheda o finestra di questo browser.' })
+      this.set({ status: 'error', error: tr().err.otherTab })
       return
     }
     this.releaseLock = release
@@ -417,7 +418,7 @@ class Session {
     const okPresence = PRESENCE_POOL.filter((u) => this.healthy.has(u)).length
     const okInbox = INBOX_POOL.filter((u) => this.healthy.has(u)).length
     if ((okPresence === 0 || okInbox === 0) && this.state.extraRelays.length === 0) {
-      this.set({ status: 'error', error: 'Nessun relay raggiungibile. Controlla la connessione e riprova.' })
+      this.set({ status: 'error', error: tr().err.noRelays })
       this.teardown()
       return
     }
@@ -714,7 +715,7 @@ class Session {
       if (conv?.status === 'outgoing') {
         // Interesse reciproco: si apre subito.
         this.updateConv(from, { status: 'active', profile: { nick: p.n, description: p.d, tags: p.tags } })
-        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: 'Interesse reciproco: chat aperta.' })
+        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: tr().sys.mutual })
         if (p.text) this.pushMsg(from, { id: localId(), at, from: 'them', kind: 'text', text: p.text })
         void this.send(from, { t: 'acc' })
         return
@@ -740,18 +741,18 @@ class Session {
       case 'acc':
         if (conv.status !== 'outgoing') return
         this.updateConv(from, { status: 'active' })
-        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: 'Richiesta accettata. Potete scrivervi.' })
+        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: tr().sys.accepted })
         return
       case 'dec':
         if (conv.status !== 'outgoing') return
         this.updateConv(from, { status: 'declined' })
-        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: 'Richiesta rifiutata.' })
+        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: tr().sys.declined })
         return
       case 'bye':
         if (conv.status !== 'active') return
         this.cancelOutbox(from)
         this.updateConv(from, { status: 'closed' })
-        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: "L'altra persona ha chiuso la chat." })
+        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: tr().sys.closedByPeer })
         return
       case 'ack': {
         const o = this.outbox.get(p.mid)
@@ -796,7 +797,7 @@ class Session {
       ...(p.ttl ? { ttl: p.ttl } : {}),
     })
     if (!isAllowedBlobUrl(p.url)) {
-      this.updateMsg(from, p.mid, { state: 'failed', note: 'Link non consentito.' })
+      this.updateMsg(from, p.mid, { state: 'failed', note: tr().err.linkNotAllowed })
       return
     }
     let last = 0
@@ -955,13 +956,13 @@ class Session {
     } catch (e) {
       if (epoch !== this.epoch) return
       if (isVideo) {
-        this.updateMsg(pubkey, mid, { state: 'failed', note: 'Server non disponibili: video non inviato.', delivery: 'failed' })
+        this.updateMsg(pubkey, mid, { state: 'failed', note: tr().err.videoNoServer, delivery: 'failed' })
         console.warn((e as Error).message)
         return
       }
       try {
         const data = await compressPhoto(prepared)
-        this.updateMsg(pubkey, mid, { state: 'ready', note: 'Server foto non disponibili: inviata versione compressa.' })
+        this.updateMsg(pubkey, mid, { state: 'ready', note: tr().err.photoFallback })
         this.sendContent(pubkey, { t: 'img', mid, data, ...extra })
       } catch (e2) {
         this.updateMsg(pubkey, mid, { state: 'failed', note: (e2 as Error).message, delivery: 'failed' })
@@ -994,7 +995,7 @@ class Session {
     this.setConv({ ...c, messages })
   }
   private failNotice(pubkey: string) {
-    this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: 'Invio non riuscito: nessun relay raggiungibile.' })
+    this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().sys.sendFailed })
   }
 
   // --- azioni utente ---
@@ -1024,7 +1025,7 @@ class Session {
   async accept(pubkey: string) {
     if (this.state.convs[pubkey]?.status !== 'incoming') return
     this.updateConv(pubkey, { status: 'active' })
-    this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: 'Hai accettato. Potete scrivervi.' })
+    this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().sys.youAccepted })
     if (!(await this.send(pubkey, { t: 'acc' }))) this.failNotice(pubkey)
   }
 
@@ -1050,7 +1051,7 @@ class Session {
     try {
       fix = await preciseFix()
     } catch (e) {
-      this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: 'Posizione non disponibile: ' + (e as Error).message })
+      this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().sys.locationUnavailable((e as Error).message) })
       return
     }
     const mid = randomHex(8)

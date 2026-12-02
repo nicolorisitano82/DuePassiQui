@@ -1,21 +1,24 @@
 import { useState } from 'react'
 import { MAX_DESCRIPTION, MAX_NICK, MAX_TAGS } from '../lib/config'
 import { session } from '../lib/session'
-import { RadiusPicker, useSession } from './common'
+import { useI18n } from '../i18n'
+import { LangPicker, RadiusPicker, useSession } from './common'
 import { cookiePolicyUrl, openConsentPreferences, privacyPolicyUrl } from '../lib/consent'
 import { useSite } from './site'
 
 const host = (u: string) => u.replace('wss://', '')
 
-/** Tab "Profilo": come ti vedono gli altri (modificabile al volo), stato della rete, disattivazione. */
+/** Tab "Profilo": come ti vedono gli altri (modificabile al volo), lingua, stato della rete, disattivazione. */
 export function ProfileTab() {
   const st = useSession()
+  const { t } = useI18n()
+  const L = t.profile
   const [nick, setNick] = useState(st.profile.nick)
   const [desc, setDesc] = useState(st.profile.description)
   const [tags, setTags] = useState(st.profile.tags.join(', '))
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
-  const tagList = tags.split(',').map((t) => t.trim()).filter(Boolean)
+  const tagList = tags.split(',').map((x) => x.trim()).filter(Boolean)
   const changed =
     nick.trim() !== st.profile.nick ||
     desc.trim() !== st.profile.description ||
@@ -23,27 +26,22 @@ export function ProfileTab() {
 
   const save = () => {
     const err = session.updateProfile({ nick, description: desc, tags: tagList })
-    setMsg(err ? { ok: false, text: err } : { ok: true, text: 'Aggiornato: chi è in zona vede già il nuovo profilo.' })
+    setMsg(err ? { ok: false, text: err } : { ok: true, text: L.updated })
   }
 
   const { net } = st
   return (
     <div className="page">
       <section className="card">
-        <h2>Come ti vedono</h2>
-        <p className="muted small">Le chat già aperte mantengono il profilo con cui le hai iniziate.</p>
-        {st.nickSuffix && (
-          <p className="small note-inline">
-            In questa sessione gli altri ti vedono come <b>{session.myNick()}</b>: in zona c'era già un altro
-            «{st.profile.nick}».
-          </p>
-        )}
+        <h2>{L.title}</h2>
+        <p className="muted small">{L.keepProfile}</p>
+        {st.nickSuffix && <p className="small note-inline">{L.sessionNick(session.myNick(), st.profile.nick)}</p>}
         <label className="field">
-          <span>Nickname</span>
+          <span>{t.setup.nick}</span>
           <input value={nick} maxLength={MAX_NICK} autoComplete="off" onChange={(e) => (setNick(e.target.value), setMsg(null))} />
         </label>
         <label className="field">
-          <span>Descrizione</span>
+          <span>{t.setup.desc}</span>
           <textarea
             value={desc}
             maxLength={MAX_DESCRIPTION}
@@ -55,55 +53,54 @@ export function ProfileTab() {
           </small>
         </label>
         <label className="field">
-          <span>Interessi (max {MAX_TAGS})</span>
+          <span>{L.tags(MAX_TAGS)}</span>
           <input value={tags} onChange={(e) => (setTags(e.target.value), setMsg(null))} />
         </label>
         {msg && <p className={msg.ok ? 'okmsg' : 'error'}>{msg.text}</p>}
         <div className="actions">
           <button className="primary" disabled={!changed} onClick={save}>
-            Aggiorna profilo
+            {L.update}
           </button>
         </div>
       </section>
 
       <section className="card">
-        <h2>Distanza</h2>
+        <h2>{t.common.distance}</h2>
         <RadiusPicker value={st.radius} onChange={(r) => void session.setRadius(r)} />
-        <p className="muted small">
-          Cambia subito chi vedi e chi ti vede. Con chi ha scelto una distanza minore vale la sua.
-        </p>
+        <p className="muted small">{L.distanceHint}</p>
       </section>
 
       <section className="card">
-        <h2>Stato</h2>
+        <h2>{t.lang.label}</h2>
+        <LangPicker />
+      </section>
+
+      <section className="card">
+        <h2>{L.status}</h2>
         <dl className="kv">
-          <dt>Visibilità</dt>
-          <dd>{st.status === 'online' ? `Visibile entro circa ${st.radius} km` : st.geoError ? 'Non visibile: posizione non disponibile' : 'In avvio…'}</dd>
-          <dt>Relay funzionanti</dt>
+          <dt>{L.visibility}</dt>
+          <dd>
+            {st.status === 'online' ? L.visibleWithin(st.radius) : st.geoError ? L.notVisibleGeo : L.starting}
+          </dd>
+          <dt>{L.healthy}</dt>
           <dd>
             {net.healthy}/{net.checked}
           </dd>
-          <dt>Presenza</dt>
+          <dt>{L.presence}</dt>
           <dd className="mono">{net.presence.map(host).join(', ') || '—'}</dd>
-          <dt>Messaggi</dt>
+          <dt>{L.inbox}</dt>
           <dd className="mono">{net.inbox.map(host).join(', ') || '—'}</dd>
         </dl>
-        <p className="muted small">
-          Identità temporanea: con "Disattiva" la chiave e le chat salvate vengono cancellate, le chat si chiudono
-          e chi è in zona non ti vede più.
-        </p>
+        <p className="muted small">{L.identity}</p>
         <label className="toggle">
           <input type="checkbox" checked={st.remember} onChange={(e) => session.setRemember(e.target.checked)} />
           <span>
-            <b>Ricorda le chat su questo dispositivo</b>
-            <span className="muted small">
-              Chiudendo il browser chat e identità restano salvate e riaprendo riprendi da dove eri. Chi usa
-              questo dispositivo può leggerle. Foto, video e contenuti a tempo non vengono salvati.
-            </span>
+            <b>{L.remember}</b>
+            <span className="muted small">{L.rememberHint}</span>
           </span>
         </label>
         <button className="danger-btn" onClick={() => session.deactivate()}>
-          Disattiva e chiudi tutte le chat
+          {L.deactivate}
         </button>
       </section>
       <LegalLinks />
@@ -114,22 +111,23 @@ export function ProfileTab() {
 /** Link a privacy e cookie policy (Iubenda) e riapertura delle preferenze sul consenso. */
 export function LegalLinks() {
   const { config } = useSite()
+  const { t } = useI18n()
   const iub = config.iubenda
   if (!iub.enabled) return null
   return (
-    <nav className="legal" aria-label="Informazioni legali">
+    <nav className="legal" aria-label={t.legal.aria}>
       {iub.cookiePolicyId > 0 && (
         <>
           <a href={privacyPolicyUrl(iub.cookiePolicyId)} target="_blank" rel="noopener noreferrer">
-            Privacy policy
+            {t.legal.privacy}
           </a>
           <a href={cookiePolicyUrl(iub.cookiePolicyId)} target="_blank" rel="noopener noreferrer">
-            Cookie policy
+            {t.legal.cookie}
           </a>
         </>
       )}
       <button className="link" onClick={openConsentPreferences}>
-        Preferenze cookie
+        {t.legal.prefs}
       </button>
     </nav>
   )

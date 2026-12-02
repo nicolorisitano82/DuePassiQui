@@ -1,5 +1,6 @@
 import ngeohash from 'ngeohash'
 import { GEOHASH_PRECISION } from './config'
+import { tr } from '../i18n'
 
 export type Fix = { lat: number; lon: number; acc: number }
 
@@ -59,7 +60,7 @@ export function areaOf(fullCell: string, radiusKm: number, precision = GEOHASH_P
 /** Segue la posizione. Ritorna la funzione per smettere. */
 export function watchFix(onFix: (f: Fix) => void, onError: (msg: string) => void): () => void {
   if (!('geolocation' in navigator)) {
-    onError('Geolocalizzazione non disponibile su questo browser.')
+    onError(tr().err.geoUnsupported)
     return () => {}
   }
   const id = navigator.geolocation.watchPosition(
@@ -67,8 +68,8 @@ export function watchFix(onFix: (f: Fix) => void, onError: (msg: string) => void
     (e) =>
       onError(
         e.code === e.PERMISSION_DENIED
-          ? 'Permesso posizione negato. Serve per trovare persone in zona.'
-          : 'Posizione non disponibile: ' + e.message,
+          ? tr().err.geoDenied
+          : tr().err.geoUnavailable(e.message),
       ),
     { enableHighAccuracy: false, maximumAge: 30_000, timeout: 30_000 },
   )

@@ -1,5 +1,6 @@
 import { MAX_VIDEO_BYTES, MAX_VIDEO_SECONDS } from './config'
 import { isVideoMime } from './protocol'
+import { tr } from '../i18n'
 
 /**
  * Video da inviare: controlli e rimozione dei metadati.
@@ -57,16 +58,16 @@ function walk(b: Uint8Array, dv: DataView, start: number, end: number, depth: nu
 export function stripMp4Metadata(input: ArrayBuffer): ArrayBuffer {
   const b = new Uint8Array(input.slice(0))
   const dv = new DataView(b.buffer)
-  if (b.length < 16 || typeAt(b, 4) !== 'ftyp') throw new Error('Non è un video MP4/MOV valido.')
+  if (b.length < 16 || typeAt(b, 4) !== 'ftyp') throw new Error(tr().err.videoInvalid)
   let hasMoov = false
   for (let o = 0; o + 8 <= b.length; ) {
     const size = dv.getUint32(o)
     if (typeAt(b, o + 4) === 'moov') hasMoov = true
     if (size === 0) break
     o += size === 1 ? Number(dv.getBigUint64(o + 8)) : size
-    if (size < 8 && size !== 1) throw new Error('Video danneggiato.')
+    if (size < 8 && size !== 1) throw new Error(tr().err.videoDamaged)
   }
-  if (!hasMoov) throw new Error('Video incompleto (manca moov).')
+  if (!hasMoov) throw new Error(tr().err.videoIncomplete)
   walk(b, dv, 0, b.length, 0)
   return b.buffer
 }
@@ -83,14 +84,14 @@ export function probeVideo(blob: Blob, timeoutMs = 10_000): Promise<{ duration: 
       URL.revokeObjectURL(url)
       fn()
     }
-    const timer = setTimeout(() => done(() => reject(new Error('Video non leggibile.'))), timeoutMs)
+    const timer = setTimeout(() => done(() => reject(new Error(tr().err.videoUnreadable))), timeoutMs)
     v.preload = 'metadata'
     v.muted = true
     v.onloadedmetadata = () => {
       const d = v.duration
-      done(() => (Number.isFinite(d) && d > 0 ? resolve({ duration: d }) : reject(new Error('Durata del video non valida.'))))
+      done(() => (Number.isFinite(d) && d > 0 ? resolve({ duration: d }) : reject(new Error(tr().err.videoDuration))))
     }
-    v.onerror = () => done(() => reject(new Error('Formato video non supportato da questo browser.')))
+    v.onerror = () => done(() => reject(new Error(tr().err.videoFormatBrowser)))
     v.src = url
   })
 }
@@ -98,13 +99,13 @@ export function probeVideo(blob: Blob, timeoutMs = 10_000): Promise<{ duration: 
 /** Prepara un video scelto dall'utente: tipo, dimensione, durata, metadati. */
 export async function prepareVideo(file: File): Promise<Blob> {
   const mime = file.type || 'video/mp4'
-  if (!isVideoMime(mime)) throw new Error('Formato video non supportato (usa MP4, MOV o WebM).')
+  if (!isVideoMime(mime)) throw new Error(tr().err.videoFormat)
   if (file.size > MAX_VIDEO_BYTES) {
-    throw new Error(`Video troppo grande (${Math.round(file.size / 1048576)} MB, massimo ${MAX_VIDEO_BYTES / 1048576} MB).`)
+    throw new Error(tr().err.videoTooBig(Math.round(file.size / 1048576), MAX_VIDEO_BYTES / 1048576))
   }
   const { duration } = await probeVideo(file)
   if (duration > MAX_VIDEO_SECONDS + 0.5) {
-    throw new Error(`Video troppo lungo (${Math.round(duration)} s, massimo ${MAX_VIDEO_SECONDS} s).`)
+    throw new Error(tr().err.videoTooLong(Math.round(duration), MAX_VIDEO_SECONDS))
   }
   if (mime === 'video/webm') return file // WebM registrati dal browser non portano posizione
   return new Blob([stripMp4Metadata(await file.arrayBuffer())], { type: mime })

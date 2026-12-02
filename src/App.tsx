@@ -6,12 +6,14 @@ import { ProfileTab } from './ui/Profile'
 import { AdBanner, BottomDock } from './ui/site'
 import { Setup } from './ui/Setup'
 import { Badge, lastMessage, msgPreview, pendingElsewhere, useSession, useWide } from './ui/common'
+import { tr, useI18n } from './i18n'
 
 type Toast = { id: number; pubkey: string; nick: string; text: string }
 export type Tab = 'peers' | 'chats' | 'profile'
 
 export default function App() {
   const st = useSession()
+  const { t } = useI18n()
   const wide = useWide()
   const [chat, setChat] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('peers')
@@ -93,8 +95,8 @@ export default function App() {
           ) : (
             <div className="placeholder">
               <div className="pulse" />
-              <p>Scegli una chat o scrivi a qualcuno nella tua zona.</p>
-              <p className="muted small">Puoi tenere aperte più chat: resti visibile a tutti finché sei attivo.</p>
+              <p>{t.app.pickChat}</p>
+              <p className="muted small">{t.app.multiChat}</p>
             </div>
           )}
         </main>
@@ -126,15 +128,16 @@ export default function App() {
 /** Barra a tab: Vicini (persone in zona), Chat (richieste + non letti), Profilo. */
 function TabBar({ tab, onTab, chatOpen }: { tab: Tab; onTab: (t: Tab) => void; chatOpen: string | null }) {
   const st = useSession()
+  const { t } = useI18n()
   const nearby = Object.keys(st.peers).filter((pk) => !st.convs[pk]).length
   const pending = pendingElsewhere(st.convs, chatOpen)
   const items: { id: Tab; icon: string; label: string; badge?: number; dot?: boolean }[] = [
-    { id: 'peers', icon: '📡', label: 'Vicini', badge: nearby, dot: false },
-    { id: 'chats', icon: '💬', label: 'Chat', badge: pending, dot: true },
-    { id: 'profile', icon: '👤', label: 'Profilo' },
+    { id: 'peers', icon: '📡', label: t.app.tabPeers, badge: nearby, dot: false },
+    { id: 'chats', icon: '💬', label: t.app.tabChats, badge: pending, dot: true },
+    { id: 'profile', icon: '👤', label: t.app.tabProfile },
   ]
   return (
-    <nav className="tabbar" aria-label="Sezioni">
+    <nav className="tabbar" aria-label={t.app.sections}>
       {items.map((it) => (
         <button
           key={it.id}
@@ -169,7 +172,7 @@ function useChatAlerts(convs: Record<string, Conv>, open: string | null) {
       const isNewRequest = c.status === 'incoming' && before?.status !== 'incoming'
       const hasNewMsg = c.unread > (before?.unread ?? 0)
       if (c.pubkey !== open && (isNewRequest || hasNewMsg)) {
-        const text = isNewRequest ? 'Vorrebbe parlarti' : msgPreview(lastMessage(c))
+        const text = isNewRequest ? tr().app.wantsToTalk : msgPreview(lastMessage(c))
         fresh.push({ id: ++seq.current, pubkey: c.pubkey, nick: c.profile.nick, text })
       }
     }
@@ -214,23 +217,26 @@ function Toasts({ toasts, onOpen }: { toasts: Toast[]; onOpen: (pk: string) => v
 
 function StatusPill() {
   const st = useSession()
-  if (st.status === 'probing') return <span className="pill wait">Verifico i relay…</span>
-  if (st.status === 'locating' && st.geoError) return <span className="pill off">Posizione non disponibile</span>
-  if (st.status === 'locating') return <span className="pill wait">Cerco posizione…</span>
+  const { t } = useI18n()
+  const A = t.app
+  if (st.status === 'probing') return <span className="pill wait">{A.probing}</span>
+  if (st.status === 'locating' && st.geoError) return <span className="pill off">{A.noLocation}</span>
+  if (st.status === 'locating') return <span className="pill wait">{A.locating}</span>
   if (st.status === 'online') {
     const { net } = st
+    const host = (u: string) => u.replace('wss://', '')
     const title = [
-      `Zona ${st.cell}`,
-      `Relay funzionanti: ${net.healthy}/${net.checked}`,
-      `Presenza: ${net.presence.map((u) => u.replace('wss://', '')).join(', ')}`,
-      `Ascolto: ${net.listen.map((u) => u.replace('wss://', '')).join(', ')}`,
-      `Messaggi: ${net.inbox.map((u) => u.replace('wss://', '')).join(', ')}`,
+      `${A.netZone} ${st.cell}`,
+      `${A.netHealthy}: ${net.healthy}/${net.checked}`,
+      `${A.netPresence}: ${net.presence.map(host).join(', ')}`,
+      `${A.netListen}: ${net.listen.map(host).join(', ')}`,
+      `${A.netInbox}: ${net.inbox.map(host).join(', ')}`,
     ].join('\n')
     return (
       <span className={`pill ${net.presence.length && net.inbox.length ? 'ok' : 'wait'}`} title={title}>
-        Disponibile · {net.healthy}/{net.checked} relay
+        {A.online(net.healthy, net.checked)}
       </span>
     )
   }
-  return <span className="pill off">Non visibile</span>
+  return <span className="pill off">{A.offline}</span>
 }

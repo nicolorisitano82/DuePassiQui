@@ -1,3 +1,4 @@
+import { tr } from '../i18n'
 import type { Uploaded } from './blossom'
 import type { ContentPayload } from './protocol'
 import type { Conv, Msg } from './session'
@@ -42,7 +43,8 @@ export const fromHex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) 
 /** Messaggi pronti per il salvataggio: niente URL in memoria, niente contenuti a tempo. */
 function storableMsg(m: Msg): Msg {
   if (m.kind !== 'media') return m
-  const what = m.media === 'video' ? 'Video' : 'Foto'
+  const c = tr().common
+  const what = m.media === 'video' ? c.video : c.photo
   if (m.ttl) {
     // Un contenuto a tempo non aperto non si potrà più aprire: lo si dichiara chiuso.
     return { ...m, url: undefined, viewingUntil: undefined, opened: m.from === 'them' ? true : m.opened, progress: undefined }
@@ -54,7 +56,7 @@ function storableMsg(m: Msg): Msg {
     url: undefined,
     progress: undefined,
     state: m.state === 'ready' ? 'failed' : m.state === 'loading' ? 'failed' : m.state,
-    note: m.state === 'ready' ? `${what} non conservata dopo la chiusura.` : (m.note ?? `${what} non completata.`),
+    note: m.state === 'ready' ? tr().err.notKept(what) : (m.note ?? tr().err.notCompleted(what)),
   }
 }
 

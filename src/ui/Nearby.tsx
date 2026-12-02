@@ -1,22 +1,16 @@
 import { useState } from 'react'
-import type { Conv } from '../lib/session'
 import { session } from '../lib/session'
 import type { Presence } from '../lib/protocol'
+import { useI18n } from '../i18n'
 import { Badge, Tags, ago, lastMessage, msgPreview, useSession, useTick } from './common'
-
-const statusLabel: Record<Conv['status'], string> = {
-  outgoing: 'In attesa di risposta',
-  incoming: 'Vuole parlarti',
-  active: 'Chat attiva',
-  declined: 'Rifiutata',
-  closed: 'Chiusa',
-}
 
 type ListProps = { openChat: (pk: string) => void; selected: string | null }
 
 /** Tab "Vicini": persone disponibili in zona con cui non hai ancora una chat. */
 export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
   const st = useSession()
+  const { t } = useI18n()
+  const L = t.peers
   useTick(5000)
   const peers = Object.values(st.peers)
     .filter((p) => !st.convs[p.pubkey])
@@ -26,39 +20,31 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
     <div className="page">
       {st.nickClash && st.nickSuffix && (
         <section className="card note">
-          <p className="small">
-            In zona c'era già qualcuno di nome <b>{st.nickClash}</b>: per questa sessione gli altri ti vedono
-            come <b>{session.myNick()}</b>.
-          </p>
+          <p className="small">{L.nickClash(st.nickClash, session.myNick())}</p>
         </section>
       )}
       {st.geoError && (
         <section className="card highlight">
-          <h2>Non sei visibile in zona</h2>
+          <h2>{L.notVisible}</h2>
           <p className="muted small">
-            {st.geoError} Le chat già aperte continuano a funzionare. Consenti la posizione nelle impostazioni
-            del browser e riprova.
+            {st.geoError} {L.notVisibleHint}
           </p>
           <div className="actions">
             <button className="primary" onClick={() => session.retryLocation()}>
-              Riprova
+              {L.retry}
             </button>
           </div>
         </section>
       )}
       <section>
         <h2 className="section-title">
-          Nella tua zona <span className="count">{peers.length}</span>
+          {L.inZone} <span className="count">{peers.length}</span>
         </h2>
         {peers.length === 0 ? (
           <div className="empty">
             <div className="pulse" />
-            <p>
-              {Object.keys(st.peers).length > 0
-                ? 'Tutte le persone in zona sono già nelle tue chat.'
-                : `Nessuno disponibile entro circa ${st.radius} km, per ora.`}
-            </p>
-            <p className="muted small">Gli annunci si aggiornano ogni 20 secondi. Resta con l'app aperta.</p>
+            <p>{Object.keys(st.peers).length > 0 ? L.allInChats : L.nobody(st.radius)}</p>
+            <p className="muted small">{L.refresh}</p>
           </div>
         ) : (
           peers.map((p) => <PeerCard key={p.pubkey} peer={p} onSent={() => openChat(p.pubkey)} />)
@@ -71,6 +57,8 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
 /** Tab "Chat": richieste in arrivo e conversazioni, la più recente in alto. */
 export function ChatsTab({ openChat, selected }: ListProps) {
   const st = useSession()
+  const { t } = useI18n()
+  const L = t.chats
   useTick(5000)
   const convs = Object.values(st.convs).sort((a, b) => b.updatedAt - a.updatedAt)
   const incoming = convs.filter((c) => c.status === 'incoming')
@@ -81,7 +69,7 @@ export function ChatsTab({ openChat, selected }: ListProps) {
       {incoming.length > 0 && (
         <section>
           <h2 className="section-title">
-            Richieste <span className="count">{incoming.length}</span>
+            {L.requests} <span className="count">{incoming.length}</span>
           </h2>
           {incoming.map((c) => (
             <div key={c.pubkey} className="card person highlight">
@@ -96,7 +84,7 @@ export function ChatsTab({ openChat, selected }: ListProps) {
               </div>
               <div className="actions">
                 <button className="ghost" onClick={() => session.decline(c.pubkey)}>
-                  Rifiuta
+                  {L.decline}
                 </button>
                 <button
                   className="primary"
@@ -105,7 +93,7 @@ export function ChatsTab({ openChat, selected }: ListProps) {
                     openChat(c.pubkey)
                   }}
                 >
-                  Accetta
+                  {L.accept}
                 </button>
               </div>
             </div>
@@ -115,12 +103,12 @@ export function ChatsTab({ openChat, selected }: ListProps) {
 
       <section>
         <h2 className="section-title">
-          Chat <span className="count">{others.filter((c) => c.status === 'active').length} attive</span>
+          {L.chats} <span className="count">{L.active(others.filter((c) => c.status === 'active').length)}</span>
         </h2>
         {others.length === 0 ? (
           <div className="empty">
-            <p>Nessuna chat per ora.</p>
-            <p className="muted small">Dalla tab Vicini scrivi a qualcuno: puoi tenere aperte più chat insieme.</p>
+            <p>{L.none}</p>
+            <p className="muted small">{L.noneHint}</p>
           </div>
         ) : (
           others.map((c) => {
@@ -141,7 +129,7 @@ export function ChatsTab({ openChat, selected }: ListProps) {
                       <span className="muted small push">{ago(c.updatedAt)}</span>
                     </div>
                     <div className={`small preview ${c.unread ? '' : 'muted'}`}>
-                      {showLast ? `${last.from === 'me' ? 'Tu: ' : ''}${msgPreview(last)}` : statusLabel[c.status]}
+                      {showLast ? `${last.from === 'me' ? t.common.you : ''}${msgPreview(last)}` : L.status[c.status]}
                     </div>
                   </div>
                 </div>
@@ -155,6 +143,8 @@ export function ChatsTab({ openChat, selected }: ListProps) {
 }
 
 function PeerCard({ peer, onSent }: { peer: Presence; onSent: () => void }) {
+  const { t } = useI18n()
+  const L = t.peers
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   return (
@@ -175,12 +165,12 @@ function PeerCard({ peer, onSent }: { peer: Presence; onSent: () => void }) {
             autoFocus
             value={text}
             maxLength={300}
-            placeholder="Primo messaggio (facoltativo)"
+            placeholder={L.firstMsgPh}
             onChange={(e) => setText(e.target.value)}
           />
           <div className="actions">
             <button className="ghost" onClick={() => setOpen(false)}>
-              Annulla
+              {t.common.cancel}
             </button>
             <button
               className="primary"
@@ -189,17 +179,17 @@ function PeerCard({ peer, onSent }: { peer: Presence; onSent: () => void }) {
                 onSent()
               }}
             >
-              Invia richiesta
+              {L.sendRequest}
             </button>
           </div>
         </div>
       ) : (
         <div className="actions">
           <button className="ghost small" onClick={() => session.block(peer.pubkey)}>
-            Nascondi
+            {L.hide}
           </button>
           <button className="primary" onClick={() => setOpen(true)}>
-            Vorrei parlarti
+            {L.talk}
           </button>
         </div>
       )}

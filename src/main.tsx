@@ -4,12 +4,13 @@ import { registerSW } from 'virtual:pwa-register'
 import './index.css'
 import App from './App.tsx'
 import { initSite } from './ui/site'
+import { tr } from './i18n'
 
 // Il service worker fissa la versione installata: un aggiornamento del codice
 // non viene applicato in silenzio, ma solo se l'utente lo accetta.
 const updateSW = registerSW({
   onNeedRefresh() {
-    if (confirm('È disponibile una nuova versione di DuePassiQui. Aggiornare ora?')) void updateSW(true)
+    if (confirm(tr().app.updateReady)) void updateSW(true)
   },
 })
 
