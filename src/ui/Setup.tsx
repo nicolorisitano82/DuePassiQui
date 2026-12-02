@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { MAX_DESCRIPTION, MAX_NICK, MAX_TAGS, MIN_NICK } from '../lib/config'
 import { isValidNick } from '../lib/protocol'
 import { session } from '../lib/session'
 import { RadiusPicker, useSession } from './common'
+import { LegalLinks } from './Profile'
+import { AdBanner } from './site'
 
 export function Setup() {
   const st = useSession()
@@ -12,6 +14,15 @@ export function Setup() {
   const [relays, setRelays] = useState(st.extraRelays.join('\n'))
 
   const tagList = tags.split(',').map((t) => t.trim()).filter(Boolean)
+
+  // Salvataggio mentre scrivi: chiudendo l'app prima di attivarti non si perde nulla.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      session.setProfile({ nick, description: desc, tags: tags.split(',').map((x) => x.trim()).filter(Boolean) })
+      session.setExtraRelays(relays.split('\n'))
+    }, 400)
+    return () => clearTimeout(t)
+  }, [nick, desc, tags, relays])
 
   const start = () => {
     session.setProfile({ nick, description: desc, tags: tagList })
@@ -89,6 +100,11 @@ export function Setup() {
           <textarea rows={3} value={relays} placeholder="wss://relay.esempio.org" onChange={(e) => setRelays(e.target.value)} />
         </details>
 
+        <p className="muted small">
+          Nickname, descrizione, interessi e distanza restano salvati su questo dispositivo, anche dopo
+          "Disattiva".
+        </p>
+
         {st.error && <p className="error">{st.error}</p>}
 
         <button className="primary big" disabled={!desc.trim() || !isValidNick(nick)} onClick={start}>
@@ -121,6 +137,8 @@ export function Setup() {
           <li>Resti visibile solo finché l'app è aperta.</li>
         </ul>
       </section>
+      <LegalLinks />
+      <AdBanner />
     </div>
   )
 }

@@ -16,6 +16,7 @@ import {
   PRESENCE_INTERVAL_MS,
   PRESENCE_POOL,
   RELAY_AREA_PRECISION,
+  MAX_NICK,
   DEFAULT_RADIUS_KM,
   listenPrecision,
   RELAYS_PER_ROLE,
@@ -105,6 +106,12 @@ export type State = {
   remember: boolean // salva chiave e chat nel browser per riprenderle dopo la chiusura
   radius: Radius // distanza scelta (km); visibilità reciproca entro il minimo tra le due scelte
   geoError: string | null // posizione non disponibile: niente presenza in zona, ma le chat funzionano
+  /**
+   * Suffisso aggiunto in automatico al nickname (solo per questa sessione) se in zona c'è già
+   * qualcuno con lo stesso nickname. Es. "Alba" → "Alba-k3x9q".
+   */
+  nickSuffix: string | null
+  nickClash: string | null // il nickname che era già usato (per avvisare)
   savedChats: number // chat salvate in attesa di essere riprese (schermata iniziale)
 }
 
@@ -159,6 +166,11 @@ function acquireTabLock(): Promise<(() => void) | null> {
       .catch(() => resolve(() => {}))
   })
 }
+
+/** 5 caratteri casuali, senza quelli che si confondono (0/o, 1/l/i). */
+const SUFFIX_CHARS = 'abcdefghjkmnpqrstuvwxyz23456789'
+const randomSuffix = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) => SUFFIX_CHARS[b % SUFFIX_CHARS.length]).join('')
 
 const randomHex = (bytes: number) =>
   Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
@@ -224,6 +236,8 @@ class Session {
       remember: prefs.remember,
       radius: prefs.radius,
       geoError: null,
+      nickSuffix: null,
+      nickClash: null,
       savedChats: prefs.remember ? savedChatCount() : 0,
     }
   }
@@ -305,6 +319,30 @@ class Session {
     this.publishPresence()
   }
 
+  /** Nickname mostrato agli altri: quello scelto, più l'eventuale suffisso di questa sessione. */
+  myNick(): string {
+    const base = this.state.profile.nick
+    const sfx = this.state.nickSuffix
+    return sfx ? `${base.slice(0, MAX_NICK - sfx.length - 1)}-${sfx}` : base
+  }
+
+  private publicProfile(): Profile {
+    return { ...this.state.profile, nick: this.myNick() }
+  }
+
+  /**
+   * Stesso nickname di qualcuno in zona (senza distinzione maiuscole/minuscole): uno dei due
+   * aggiunge un suffisso casuale di 5 caratteri. Per non farlo entrambi, decide l'ordine delle
+   * chiavi temporanee: cambia chi ha la chiave "maggiore". Vale solo per questa sessione.
+   */
+  private checkNickClash(p: Presence) {
+    if (!this.pk || p.nick.toLowerCase() !== this.myNick().toLowerCase()) return
+    if (this.pk < p.pubkey) return // tocca all'altra persona cambiare
+    const clash = this.myNick()
+    this.set({ nickSuffix: randomSuffix(), nickClash: clash })
+    this.publishPresence()
+  }
+
   /** Visibilità reciproca: entro la distanza minore tra la mia scelta e la sua. */
   private inRange(p: Presence): boolean {
     if (!this.state.cell) return false
@@ -327,6 +365,7 @@ class Session {
     if (!isValidNick(profile.nick)) return 'Il nickname deve avere almeno 2 caratteri.'
     if (!profile.description) return 'La descrizione non può essere vuota.'
     this.setProfile(profile)
+    this.set({ nickSuffix: null, nickClash: null }) // nuovo nickname: si ricontrolla da capo
     this.publishPresence()
     return null
   }
@@ -368,6 +407,7 @@ class Session {
     this.inboxOf.clear()
     this.set({
       status: 'probing', error: null, geoError: null, peers: {}, cell: null, net: EMPTY_NET, savedChats: 0,
+      nickSuffix: null, nickClash: null,
       convs: saved?.convs ?? {}, blocked: saved?.blocked ?? [],
     })
 
@@ -451,7 +491,10 @@ class Session {
     ])
     clearSession() // "Disattiva" cancella tutto: chiave, chat, file in sospeso
     this.teardown()
-    this.set({ status: 'idle', error: null, peers: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET, savedChats: 0 })
+    this.set({
+      status: 'idle', error: null, peers: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET, savedChats: 0,
+      nickSuffix: null, nickClash: null,
+    })
   }
 
   private teardown() {
@@ -577,7 +620,7 @@ class Session {
           ['t', APP_TAG],
           ['expiration', String(now + Math.ceil(PEER_TTL_MS / 1000))],
         ],
-        content: leave ? leaveContent() : presenceContent(this.state.profile, this.state.radius),
+        content: leave ? leaveContent() : presenceContent(this.publicProfile(), this.state.radius),
       },
       POW_DIFFICULTY,
     )
@@ -615,8 +658,12 @@ class Session {
       }
       return
     }
-    if (prev && prev.at >= p.at) return
+    if (prev && prev.at > p.at) return // a parità di secondo si accetta: può essere un cambio di nickname o profilo
+    if (prev && prev.at === p.at && JSON.stringify(prev) === JSON.stringify(p)) return // stesso annuncio da più relay
     this.set({ peers: { ...this.state.peers, [p.pubkey]: p } })
+    // Solo per chi rinnova l'annuncio (è attivo): un annuncio vecchio ripetuto da un relay
+    // ("fantasma" di una sessione chiusa) non deve far cambiare nickname.
+    if (prev && p.at > prev.at) this.checkNickClash(p)
     // Nuovo arrivato: ci annunciamo subito, così ci vede senza aspettare il prossimo giro.
     if (!prev && Date.now() - this.lastPresenceAt > 3_000) this.publishPresence()
   }
@@ -966,7 +1013,7 @@ class Session {
     })
     const ok = await this.send(pubkey, {
       t: 'req',
-      n: this.state.profile.nick,
+      n: this.myNick(),
       d: this.state.profile.description,
       tags: this.state.profile.tags,
       text: t,

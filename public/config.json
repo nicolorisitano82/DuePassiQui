@@ -1,0 +1,12 @@
+{
+  "banner": {
+    "enabled": true,
+    "desktopSize": "728X90",
+    "mobileSize": "320X50"
+  },
+  "iubenda": {
+    "enabled": true,
+    "widgetId": "b56e0865-1bcb-4ea9-b057-2acf187b74de",
+    "cookiePolicyId": 60306337
+  }
+}

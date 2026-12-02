@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { MAX_DESCRIPTION, MAX_NICK, MAX_TAGS } from '../lib/config'
 import { session } from '../lib/session'
 import { RadiusPicker, useSession } from './common'
+import { cookiePolicyUrl, openConsentPreferences, privacyPolicyUrl } from '../lib/consent'
+import { useSite } from './site'
 
 const host = (u: string) => u.replace('wss://', '')
 
@@ -30,6 +32,12 @@ export function ProfileTab() {
       <section className="card">
         <h2>Come ti vedono</h2>
         <p className="muted small">Le chat già aperte mantengono il profilo con cui le hai iniziate.</p>
+        {st.nickSuffix && (
+          <p className="small note-inline">
+            In questa sessione gli altri ti vedono come <b>{session.myNick()}</b>: in zona c'era già un altro
+            «{st.profile.nick}».
+          </p>
+        )}
         <label className="field">
           <span>Nickname</span>
           <input value={nick} maxLength={MAX_NICK} autoComplete="off" onChange={(e) => (setNick(e.target.value), setMsg(null))} />
@@ -98,6 +106,31 @@ export function ProfileTab() {
           Disattiva e chiudi tutte le chat
         </button>
       </section>
+      <LegalLinks />
     </div>
+  )
+}
+
+/** Link a privacy e cookie policy (Iubenda) e riapertura delle preferenze sul consenso. */
+export function LegalLinks() {
+  const { config } = useSite()
+  const iub = config.iubenda
+  if (!iub.enabled) return null
+  return (
+    <nav className="legal" aria-label="Informazioni legali">
+      {iub.cookiePolicyId > 0 && (
+        <>
+          <a href={privacyPolicyUrl(iub.cookiePolicyId)} target="_blank" rel="noopener noreferrer">
+            Privacy policy
+          </a>
+          <a href={cookiePolicyUrl(iub.cookiePolicyId)} target="_blank" rel="noopener noreferrer">
+            Cookie policy
+          </a>
+        </>
+      )}
+      <button className="link" onClick={openConsentPreferences}>
+        Preferenze cookie
+      </button>
+    </nav>
   )
 }

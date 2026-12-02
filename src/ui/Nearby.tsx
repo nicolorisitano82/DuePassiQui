@@ -24,6 +24,14 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
 
   return (
     <div className="page">
+      {st.nickClash && st.nickSuffix && (
+        <section className="card note">
+          <p className="small">
+            In zona c'era già qualcuno di nome <b>{st.nickClash}</b>: per questa sessione gli altri ti vedono
+            come <b>{session.myNick()}</b>.
+          </p>
+        </section>
+      )}
       {st.geoError && (
         <section className="card highlight">
           <h2>Non sei visibile in zona</h2>

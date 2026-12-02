@@ -3,6 +3,7 @@ import { session, type Conv } from './lib/session'
 import { Chat } from './ui/Chat'
 import { ChatsTab, PeersTab } from './ui/Nearby'
 import { ProfileTab } from './ui/Profile'
+import { AdBanner, BottomDock } from './ui/site'
 import { Setup } from './ui/Setup'
 import { Badge, lastMessage, msgPreview, pendingElsewhere, useSession, useWide } from './ui/common'
 
@@ -85,6 +86,8 @@ export default function App() {
           {tabBar}
         </aside>
         <main className="main">
+          {/* Su schermo largo il banner sta in cima alla colonna principale: c'è spazio per il 728×90. */}
+          <AdBanner className="ad-top" />
           {chat ? (
             <Chat key={chat} pubkey={chat} back={back} openChat={setChat} goTab={goTab} wide />
           ) : (
@@ -109,7 +112,10 @@ export default function App() {
         <div className="app with-tabs">
           {header}
           {tabContent}
-          {tabBar}
+          <BottomDock>
+            <AdBanner />
+            {tabBar}
+          </BottomDock>
         </div>
       )}
       {toastLayer}

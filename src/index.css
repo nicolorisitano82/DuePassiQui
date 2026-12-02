@@ -235,14 +235,10 @@ section > .card + .card { margin-top: 10px; }
 @keyframes drop { from { transform: translateY(-8px); opacity: 0; } }
 
 /* Barra a tab */
-.with-tabs { padding-bottom: calc(env(safe-area-inset-bottom) + 64px); }
 .tabbar {
   display: flex; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(10px); padding-bottom: env(safe-area-inset-bottom);
 }
-.with-tabs .tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; }
-.with-tabs .tabbar > * { max-width: 213px; }
-.with-tabs .tabbar { justify-content: center; }
 .tab { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 4px 6px; color: var(--muted); }
 .tab.on { color: var(--accent); }
 .tab-icon { position: relative; font-size: 20px; line-height: 1; }
@@ -274,3 +270,31 @@ section > .card + .card { margin-top: 10px; }
 .toggle > span { display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
 .radius { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0; }
 .chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+
+/* Banner pubblicitario (iframe isolato) e barra inferiore */
+.ad-wrap { display: flex; justify-content: center; padding: 4px 0; }
+.ad-wrap[hidden] { display: none; }
+.ad-slot { position: relative; overflow: hidden; }
+.ad-slot iframe { border: 0; display: block; background: transparent; }
+.ad-label { position: absolute; top: 0; right: 0; font-size: 9px; padding: 0 4px; color: var(--muted); background: var(--surface); border-bottom-left-radius: 4px; pointer-events: none; }
+.bottom-dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(10px); }
+.bottom-dock .tabbar { position: static; background: transparent; backdrop-filter: none; justify-content: center; }
+.bottom-dock .tabbar > * { max-width: 213px; }
+.with-tabs { padding-bottom: calc(var(--dock-h, 64px) + 8px); }
+
+.legal { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; font-size: 12px; color: var(--muted); padding: 4px 0 8px; }
+.legal a, .legal .link { color: var(--muted); font-size: 12px; }
+.main { display: flex; flex-direction: column; }
+.main > .chat, .main > .placeholder { flex: 1; min-height: 0; height: auto; }
+.ad-top { border-bottom: 1px solid var(--line); background: var(--surface); }
+.card.note { padding: 10px 14px; border-color: color-mix(in srgb, var(--wait) 45%, var(--line)); }
+.card.note p { margin: 0; }
+.note-inline { margin: 6px 0 0; color: var(--wait); }
+
+/* Iubenda (widget embed) aggiunge in fondo alla pagina un widget "privacy USA" e un piè di pagina
+   legale: allungano la pagina e sul telefono spostano chat e barra a tab. I link equivalenti
+   (Privacy policy, Cookie policy, Preferenze cookie) sono già nell'app. */
+.iub__us-widget, #iub-legal-footer { display: none !important; }
+/* Scelta del timer: quattro pulsanti sempre su una riga, anche a 320 px */
+.timer-row { flex-wrap: nowrap; }
+.timer-row .chip { flex: 1 1 0; min-width: 0; padding: 10px 4px; font-size: 14px; white-space: nowrap; text-align: center; }

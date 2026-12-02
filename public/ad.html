@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      Banner pubblicitario Altervista.
+      L'app carica questa pagina in un iframe "sandbox" senza allow-same-origin: per il browser
+      è un'origine estranea, quindi lo script pubblicitario non può leggere chiave, chat,
+      posizione o storage dell'app. Al fornitore arriva solo l'origine del sito.
+      Formato da ?size= (solo quelli ammessi); è il codice Altervista con la dimensione variabile.
+    -->
+    <meta name="referrer" content="origin" />
+    <title>Pubblicità</title>
+    <style>
+      html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; }
+    </style>
+  </head>
+  <body>
+    <script>
+      var AV_SIZE = (function () {
+        var allowed = { '728X90': 1, '320X50': 1, '300X250': 1 }
+        var s = (new URLSearchParams(location.search).get('size') || '').toUpperCase()
+        return allowed[s] ? s : '320X50'
+      })()
+    </script>
+    <script>!function(d,l,e,s,c){e=d.createElement("script");e.src="//ad.altervista.org/js.ad/size="+AV_SIZE+"/?ref="+encodeURIComponent(l.hostname+l.pathname)+"&r="+Date.now();s=d.scripts;c=d.currentScript||s[s.length-1];c.parentNode.insertBefore(e,c)}(document,location)</script>
+  </body>
+</html>

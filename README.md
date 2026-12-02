@@ -19,6 +19,7 @@ In sviluppo la sessione è raggiungibile dalla console come `window.duepassiqui`
 | Fase | Meccanismo |
 |---|---|
 | Identità | Coppia di chiavi Nostr generata a ogni attivazione, distrutta alla disattivazione. Nickname obbligatorio (2–24 caratteri, scelto liberamente), visibile nella lista e in chat. |
+| Nickname doppio | Se in zona c'è già qualcuno con lo stesso nickname (senza distinzione maiuscole/minuscole), uno dei due, quello con la chiave temporanea "maggiore", aggiunge per la sessione un suffisso casuale di 5 caratteri (es. `Alba-k3x9q`). Si controlla solo per chi rinnova l'annuncio, così i "fantasmi" di sessioni chiuse non fanno cambiare nome. Il nickname salvato non cambia. |
 | Verifica relay | All'avvio ogni relay viene provato: quelli di presenza devono rimandare indietro un evento effimero, quelli inbox devono conservare e restituire un gift wrap. |
 | Relay di presenza | Scelti con rendezvous hashing sull'area (geohash a 4 caratteri, ~40 km): i primi 3 funzionanti. Tutti nella stessa città usano gli stessi relay senza coordinarsi. |
 | Relay inbox | Scelti con rendezvous hashing sulla chiave del destinatario, da un gruppo **disgiunto** da quello di presenza: chi vede la tua zona non vede con chi parli. |
@@ -37,6 +38,9 @@ In sviluppo la sessione è raggiungibile dalla console come `window.duepassiqui`
 | Persistenza | Con "Ricorda le chat" (predefinito, disattivabile nel Profilo) chiave temporanea, chat, messaggi in sospeso e file da cancellare vengono salvati in `localStorage`. Chiudendo il browser si sparisce dalla zona ma le chat restano aperte; riaprendo l'app riprende da sola, recupera dai relay i messaggi arrivati nel frattempo e reinvia quelli non confermati. Foto, video e contenuti a tempo non vengono salvati. Sessioni salvate più vecchie di 7 giorni vengono scartate. "Disattiva" cancella tutto. |
 | Una scheda sola | Web Locks: l'app può essere attiva in una sola scheda per volta, perché due schede con la stessa identità salvata si sovrascriverebbero. |
 | Senza posizione | Se la posizione non è disponibile (permesso negato) non si è visibili in zona, ma le chat funzionano; "Riprova" riavvia la geolocalizzazione. |
+| Banner | Codice Altervista in `ad.html`, caricato in un iframe `sandbox` senza `allow-same-origin`: origine opaca, nessun accesso a storage, DOM o chiave dell'app. 728×90 su schermi larghi (in cima alla colonna principale), 320×50 sul telefono (sopra la barra a tab), mai dentro le chat. Attivabile da `config.json`. |
+| Anteprima social | Meta tag Open Graph/Twitter in `index.html`, immagine `public/og-image.jpg` (1200×630) generata da `design/og-image.html` con `npm run og-image`. |
+| Consenso cookie | Iubenda (widget embed), attivabile da `config.json` con `widgetId` (solo UUID: l'URL lo costruisce l'app). Consenso rilevato via TCF (`__tcfapi`) o API Iubenda; gli annunci si caricano solo dopo la scelta. È l'unico script di terze parti nella pagina dell'app. |
 
 Parametri e liste di relay/server in [src/lib/config.ts](src/lib/config.ts), scelta e verifica relay in [src/lib/relays.ts](src/lib/relays.ts), foto in [src/lib/blossom.ts](src/lib/blossom.ts), protocollo in [src/lib/protocol.ts](src/lib/protocol.ts), logica in [src/lib/session.ts](src/lib/session.ts).
 
@@ -49,6 +53,8 @@ Parametri e liste di relay/server in [src/lib/config.ts](src/lib/config.ts), sce
 | Server Blossom | IP di chi carica e di chi scarica, dato cifrato | Contenuto della foto |
 | L'altra persona | Quello che scrivi o condividi | Il tuo IP |
 | Chi usa il tuo dispositivo | Con "Ricorda le chat" attivo: chat salvate e chiave temporanea | Foto, video, contenuti a tempo |
+| Rete pubblicitaria (Altervista/Google) | IP, sito, dispositivo; con il consenso, profilazione pubblicitaria | Chat, chiave, posizione, nickname |
+| Iubenda (se attivo) | IP, scelte sul consenso; tecnicamente potrebbe leggere la pagina | — |
 
 ## Limiti noti
 

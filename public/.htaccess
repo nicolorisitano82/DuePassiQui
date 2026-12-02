@@ -1,0 +1,31 @@
+# DuePassiQui — configurazione Apache (hosting Altervista o altro Apache)
+
+# HTTPS obbligatorio: posizione GPS, cifratura (WebCrypto) e service worker
+# funzionano solo su pagine sicure.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteCond %{HTTPS} !=on
+  RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+  RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+</IfModule>
+
+# Tipi corretti per il manifest della PWA e le icone.
+AddType application/manifest+json .webmanifest
+AddType image/svg+xml .svg
+
+# Niente elenco dei file della cartella.
+Options -Indexes
+
+<IfModule mod_headers.c>
+  # Pagina, service worker, manifest, config.json e banner sempre ricontrollati: così un aggiornamento arriva
+  # subito (l'app chiede comunque conferma prima di passare alla nuova versione).
+  <FilesMatch "^(index\.html|sw\.js|manifest\.webmanifest|config\.json|ad\.html)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+
+  # Riservatezza: nessun referrer verso altri siti, niente interpretazione dei tipi.
+  Header always set Referrer-Policy "no-referrer"
+  Header always set X-Content-Type-Options "nosniff"
+  # Posizione e fotocamera solo per questo sito; microfono mai.
+  Header always set Permissions-Policy "geolocation=(self), camera=(self), microphone=()"
+</IfModule>
