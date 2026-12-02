@@ -26,6 +26,6 @@ Options -Indexes
   # Riservatezza: nessun referrer verso altri siti, niente interpretazione dei tipi.
   Header always set Referrer-Policy "no-referrer"
   Header always set X-Content-Type-Options "nosniff"
-  # Posizione e fotocamera solo per questo sito; microfono mai.
-  Header always set Permissions-Policy "geolocation=(self), camera=(self), microphone=()"
+  # Posizione, fotocamera e microfono (chiamate) solo per questo sito.
+  Header always set Permissions-Policy "geolocation=(self), camera=(self), microphone=(self)"
 </IfModule>

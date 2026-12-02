@@ -15,6 +15,7 @@ import {
   POW_DIFFICULTY,
   PRESENCE_INTERVAL_MS,
   PRESENCE_POOL,
+  PUBLIC_STUN,
   RELAY_AREA_PRECISION,
   MAX_NICK,
   DEFAULT_RADIUS_KM,
@@ -24,7 +25,7 @@ import {
 } from './config'
 import { deleteUploaded, downloadDecrypt, isAllowedBlobUrl, uploadEncrypted, type Uploaded } from './blossom'
 import { areaOf, cellDistanceKm, cellOf, preciseFix, watchFix, type Fix } from './geo'
-import { compressPhoto, preparePhoto } from './image'
+import { compressPhoto, prepareGif, preparePhoto } from './image'
 import { prepareVideo, probeVideo } from './video'
 import {
   cleanProfile,
@@ -36,6 +37,7 @@ import {
   isRadius,
   isValidNick,
   isVideoMime,
+  GIF_MIME,
   type ContentPayload,
   type Radius,
   type ViewTimer,
@@ -43,7 +45,8 @@ import {
   type Presence,
   type Profile,
 } from './protocol'
-import { pickRelays, probeRelays } from './relays'
+import { probeRelays, rankRelays } from './relays'
+import { Calls } from './calls'
 import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from './store'
 import { tr } from '../i18n'
 
@@ -65,6 +68,7 @@ export type Msg =
       progress?: number // 0..1 durante lo scaricamento
       note?: string
       ttl?: ViewTimer // secondi di visibilità dopo l'apertura
+      gif?: boolean // GIF animata
       duration?: number // video: durata in secondi
       viewingUntil?: number // contenuto a tempo aperto: scade a questo istante
       opened?: boolean // chi riceve: contenuto a tempo già visto e distrutto
@@ -214,11 +218,29 @@ class Session {
   private lastPresenceAt = 0
   private leftAt = new Map<string, number>()
   private inboxOf = new Map<string, string[]>()
+  private declaredInbox = new Map<string, string[]>()
   private outbox = new Map<string, Outgoing>()
   private uploads = new Map<string, { pubkey: string; up: Uploaded; expiresAt: number; timer: ReturnType<typeof setTimeout> }>()
   private objectUrls: string[] = []
   private viewTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private hiddenAt = 0
+  private stunServers: string[] = PUBLIC_STUN
+
+  /** Chiamate dirette: i messaggi di segnalazione passano dalla chat cifrata. */
+  readonly calls = new Calls(
+    (to, p) => this.send(to, p),
+    () => this.stunServers,
+  )
+
+  /** La mia chiave temporanea (per l'avatar nelle animazioni). */
+  get me(): string | null {
+    return this.pk
+  }
+
+  /** Server STUN da config.json (es. uno proprio); vuoto = lista pubblica predefinita. */
+  setStunServers(list: string[]) {
+    this.stunServers = list.length ? list : PUBLIC_STUN
+  }
   private releaseLock: (() => void) | null = null
   private epoch = 0 // invalida le operazioni asincrone di una sessione già chiusa
 
@@ -481,6 +503,7 @@ class Session {
   }
 
   async deactivate() {
+    this.calls.hangup()
     const active = Object.values(this.state.convs).filter((c) => c.status === 'active')
     await Promise.race([
       Promise.allSettled([
@@ -561,22 +584,47 @@ class Session {
   }
 
   // --- relay ---
+  /**
+   * Relay "per chiave": i primi funzionanti secondo la mia verifica, più i primi della classifica
+   * teorica (uguale per tutti). Il margine evita che due persone, con esiti di verifica diversi
+   * (rete instabile per qualche secondo), finiscano su relay diversi e non si sentano.
+   */
+  private async keyRelays(key: string, pool: string[]): Promise<string[]> {
+    const ranked = await rankRelays(key, pool)
+    const healthyTop = ranked.filter((u) => this.healthy.has(u)).slice(0, RELAYS_PER_ROLE)
+    const blindTop = ranked.slice(0, RELAYS_PER_ROLE)
+    return uniq([...healthyTop, ...blindTop])
+  }
+
+  /**
+   * Dove consegnare i messaggi a `pubkey`: i relay che quella persona dichiara di ascoltare
+   * (nell'annuncio o nella richiesta di chat, solo relay della lista ufficiale), più quelli calcolati.
+   */
   private async inboxRelaysFor(pubkey: string): Promise<string[]> {
     const cached = this.inboxOf.get(pubkey)
     if (cached) return cached
-    const picked = await pickRelays(pubkey, INBOX_POOL, this.healthy, RELAYS_PER_ROLE)
-    const list = uniq([...picked, ...this.state.extraRelays])
+    const declared = this.declaredInbox.get(pubkey) ?? []
+    const list = uniq([...declared, ...(await this.keyRelays(pubkey, INBOX_POOL)), ...this.state.extraRelays])
     this.inboxOf.set(pubkey, list)
     return list
+  }
+
+  /** Relay dichiarati da un'altra persona: aggiornano dove le scrivo. */
+  private noteInbox(pubkey: string, inbox: string[]) {
+    if (!inbox.length) return
+    const prev = this.declaredInbox.get(pubkey)
+    if (prev && prev.join() === inbox.join()) return
+    this.declaredInbox.set(pubkey, inbox)
+    this.inboxOf.delete(pubkey)
   }
 
   private async presenceRelaysFor(cell: string): Promise<{ presence: string[]; listen: string[] }> {
     const area = (c: string) => c.slice(0, RELAY_AREA_PRECISION)
     const extra = this.state.extraRelays
-    const presence = uniq([...(await pickRelays(area(cell), PRESENCE_POOL, this.healthy, RELAYS_PER_ROLE)), ...extra])
+    const presence = uniq([...(await this.keyRelays(area(cell), PRESENCE_POOL)), ...extra])
     // Le 9 celle ascoltate possono cadere in aree diverse (bordo città): si ascoltano i relay di tutte.
     const areas = uniq(areaOf(cell, this.state.radius, listenPrecision(this.state.radius)).map(area))
-    const lists = await Promise.all(areas.map((a) => pickRelays(a, PRESENCE_POOL, this.healthy, RELAYS_PER_ROLE)))
+    const lists = await Promise.all(areas.map((a) => this.keyRelays(a, PRESENCE_POOL)))
     const listen = uniq([...lists.flat(), ...extra])
     return { presence, listen }
   }
@@ -621,7 +669,7 @@ class Session {
           ['t', APP_TAG],
           ['expiration', String(now + Math.ceil(PEER_TTL_MS / 1000))],
         ],
-        content: leave ? leaveContent() : presenceContent(this.publicProfile(), this.state.radius),
+        content: leave ? leaveContent() : presenceContent(this.publicProfile(), this.state.radius, this.state.net.inbox.filter((u) => INBOX_POOL.includes(u))),
       },
       POW_DIFFICULTY,
     )
@@ -661,6 +709,7 @@ class Session {
     }
     if (prev && prev.at > p.at) return // a parità di secondo si accetta: può essere un cambio di nickname o profilo
     if (prev && prev.at === p.at && JSON.stringify(prev) === JSON.stringify(p)) return // stesso annuncio da più relay
+    this.noteInbox(p.pubkey, p.inbox)
     this.set({ peers: { ...this.state.peers, [p.pubkey]: p } })
     // Solo per chi rinnova l'annuncio (è attivo): un annuncio vecchio ripetuto da un relay
     // ("fantasma" di una sessione chiusa) non deve far cambiare nickname.
@@ -712,6 +761,7 @@ class Session {
     const at = Date.now()
 
     if (p.t === 'req') {
+      this.noteInbox(from, p.ib)
       if (conv?.status === 'outgoing') {
         // Interesse reciproco: si apre subito.
         this.updateConv(from, { status: 'active', profile: { nick: p.n, description: p.d, tags: p.tags } })
@@ -737,6 +787,12 @@ class Session {
 
     if (!conv) return
 
+    // Chiamate: solo nelle chat attive. Audio e video poi vanno diretti tra i telefoni.
+    if (p.t === 'call' || p.t === 'call-ans' || p.t === 'call-end') {
+      if (conv.status === 'active') this.calls.onPayload(from, p)
+      return
+    }
+
     switch (p.t) {
       case 'acc':
         if (conv.status !== 'outgoing') return
@@ -751,6 +807,7 @@ class Session {
       case 'bye':
         if (conv.status !== 'active') return
         this.cancelOutbox(from)
+        this.calls.endWith(from)
         this.updateConv(from, { status: 'closed' })
         this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: tr().sys.closedByPeer })
         return
@@ -793,7 +850,7 @@ class Session {
     const epoch = this.epoch
     const media = isVideoMime(p.mime) ? 'video' : 'image'
     this.pushMsg(from, {
-      id: p.mid, at: Date.now(), from: 'them', kind: 'media', media, state: 'loading', progress: 0,
+      id: p.mid, at: Date.now(), from: 'them', kind: 'media', media, state: 'loading', progress: 0, gif: p.mime === GIF_MIME,
       ...(p.ttl ? { ttl: p.ttl } : {}),
     })
     if (!isAllowedBlobUrl(p.url)) {
@@ -931,14 +988,15 @@ class Session {
     const sk = this.sk
     const epoch = this.epoch
     const isVideo = file.type.startsWith('video/')
+    const isGif = file.type === 'image/gif'
     const media = isVideo ? 'video' : 'image'
-    const prepared = isVideo ? await prepareVideo(file) : await preparePhoto(file)
+    const prepared = isVideo ? await prepareVideo(file) : isGif ? await prepareGif(file) : await preparePhoto(file)
     if (epoch !== this.epoch) return
     const mid = randomHex(8)
     // Chi invia un contenuto a tempo non lo conserva: niente anteprima dopo l'invio.
     const url = ttl ? undefined : this.trackUrl(prepared)
     this.pushMsg(pubkey, {
-      id: mid, at: Date.now(), from: 'me', kind: 'media', media, state: 'loading', url, delivery: 'sending',
+      id: mid, at: Date.now(), from: 'me', kind: 'media', media, state: 'loading', url, delivery: 'sending', gif: isGif,
       ...(ttl ? { ttl } : {}),
     })
     const extra = ttl ? { ttl } : {}
@@ -1018,6 +1076,7 @@ class Session {
       d: this.state.profile.description,
       tags: this.state.profile.tags,
       text: t,
+      ib: this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)),
     })
     if (!ok) this.failNotice(pubkey)
   }
@@ -1064,6 +1123,7 @@ class Session {
     const c = this.state.convs[pubkey]
     if (!c) return
     this.cancelOutbox(pubkey)
+    this.calls.endWith(pubkey)
     if (c.status === 'active') void this.send(pubkey, { t: 'bye' })
     const convs = { ...this.state.convs }
     delete convs[pubkey]

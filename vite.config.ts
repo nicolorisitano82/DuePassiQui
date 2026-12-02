@@ -20,7 +20,7 @@ export default defineConfig({
         start_url: './',
         scope: './',
         display: 'standalone',
-        background_color: '#f6f5f2',
+        background_color: '#f5f5f7',
         theme_color: '#e2553d',
         icons: [
           { src: 'icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },

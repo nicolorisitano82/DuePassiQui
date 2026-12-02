@@ -13,6 +13,7 @@ import {
   MIN_NICK,
   POW_DIFFICULTY,
   PRESENCE_MAX_AGE_S,
+  INBOX_POOL,
   DEFAULT_RADIUS_KM,
   GEOHASH_PRECISION,
   RADIUS_OPTIONS,
@@ -23,14 +24,19 @@ import {
 
 export type Profile = { nick: string; description: string; tags: string[] }
 
-export type Presence = Profile & { pubkey: string; cell: string; at: number; radius: number }
+/** inbox: relay su cui la persona riceve i messaggi (solo relay della lista ufficiale). */
+export type Presence = Profile & { pubkey: string; cell: string; at: number; radius: number; inbox: string[] }
+
+/** Tiene solo relay della lista ufficiale: un elenco arbitrario farebbe collegare a server scelti da altri. */
+export const cleanInbox = (x: unknown): string[] =>
+  Array.isArray(x) ? [...new Set(x.filter((u): u is string => typeof u === 'string' && INBOX_POOL.includes(u)))].slice(0, 8) : []
 
 export type Radius = (typeof RADIUS_OPTIONS)[number]
 export const isRadius = (x: unknown): x is Radius => (RADIUS_OPTIONS as readonly unknown[]).includes(x)
 
 /** `r`: distanza scelta (km). Serve a chi riceve per applicare la visibilità reciproca. */
-export function presenceContent(p: Profile, radius: Radius): string {
-  return JSON.stringify({ app: APP_TAG, n: p.nick, d: p.description, t: p.tags, r: radius })
+export function presenceContent(p: Profile, radius: Radius, inbox: string[]): string {
+  return JSON.stringify({ app: APP_TAG, n: p.nick, d: p.description, t: p.tags, r: radius, ib: inbox })
 }
 
 /** Nickname: niente caratteri di controllo o invisibili, spazi compressi. */
@@ -81,7 +87,8 @@ export function parsePresence(ev: NostrEvent, nowSec: number): Presence | Leave 
     const prof = cleanProfile({ nick: c.n, description: c.d, tags: strList(c.t) })
     if (!prof.description || !isValidNick(prof.nick)) return null
     const radius = isRadius(c.r) ? c.r : DEFAULT_RADIUS_KM
-    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000, radius }
+    const inbox = cleanInbox(c.ib)
+    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000, radius, inbox }
   } catch {
     return null
   }
@@ -91,8 +98,10 @@ export function parsePresence(ev: NostrEvent, nowSec: number): Presence | Leave 
 
 /** Formati multimediali accettati. */
 export const IMAGE_MIME = 'image/jpeg'
+/** GIF animate (cataloghi pubblici o file locali): inviate così come sono, senza ricompressione. */
+export const GIF_MIME = 'image/gif'
 export const VIDEO_MIMES = ['video/mp4', 'video/quicktime', 'video/webm'] as const
-export type MediaMime = typeof IMAGE_MIME | (typeof VIDEO_MIMES)[number]
+export type MediaMime = typeof IMAGE_MIME | typeof GIF_MIME | (typeof VIDEO_MIMES)[number]
 export const isVideoMime = (m: string): m is (typeof VIDEO_MIMES)[number] =>
   (VIDEO_MIMES as readonly string[]).includes(m)
 
@@ -105,7 +114,7 @@ const isTimer = (x: unknown): x is ViewTimer => (VIEW_TIMERS as readonly unknown
  * e per scartare i doppioni quando un messaggio viene reinviato.
  */
 export type Payload =
-  | { t: 'req'; n: string; d: string; tags: string[]; text: string } // richiesta di dialogo
+  | { t: 'req'; n: string; d: string; tags: string[]; text: string; ib: string[] } // richiesta di dialogo (ib: dove ricevo)
   | { t: 'acc' } // accettata
   | { t: 'dec' } // rifiutata
   | { t: 'bye' } // chat chiusa
@@ -126,6 +135,14 @@ export type Payload =
   | { t: 'ack'; mid: string } // messaggio ricevuto
   | { t: 'got'; mid: string } // file scaricato: il mittente può cancellarlo dal server
   | { t: 'seen'; mid: string } // contenuto a tempo aperto (e quindi distrutto)
+  // Chiamate: audio e video vanno diretti tra i telefoni (WebRTC); qui passano solo offerta e risposta.
+  | { t: 'call'; cid: string; video: boolean; stun: boolean; sdp: string } // offerta di chiamata
+  | { t: 'call-ans'; cid: string; sdp: string } // risposta
+  | { t: 'call-end'; cid: string; reason: CallEndReason } // fine, rifiuto, occupato, errore
+
+export type CallEndReason = 'hangup' | 'decline' | 'busy' | 'failed' | 'timeout'
+const CALL_END: CallEndReason[] = ['hangup', 'decline', 'busy', 'failed', 'timeout']
+const isSdp = (x: unknown): x is string => typeof x === 'string' && x.startsWith('v=0') && x.length < 20_000
 
 export type ContentPayload = Extract<Payload, { mid: string }> & { t: 'msg' | 'loc' | 'img' | 'blob' }
 
@@ -157,7 +174,7 @@ export function decodePayload(content: string): Payload | null {
       if (typeof c.n !== 'string' || typeof c.d !== 'string' || typeof c.text !== 'string') return null
       const prof = cleanProfile({ nick: c.n, description: c.d, tags: strList(c.tags) })
       if (!isValidNick(prof.nick)) return null
-      return { t: 'req', n: prof.nick, d: prof.description, tags: prof.tags, text: c.text.slice(0, MAX_MESSAGE) }
+      return { t: 'req', n: prof.nick, d: prof.description, tags: prof.tags, text: c.text.slice(0, MAX_MESSAGE), ib: cleanInbox(c.ib) }
     }
     case 'acc':
     case 'dec':
@@ -181,7 +198,7 @@ export function decodePayload(content: string): Payload | null {
       return { t: 'img', mid: c.mid, data: c.data, ...(ttl ? { ttl } : {}) }
     case 'blob': {
       if (!isMid(c.mid) || typeof c.url !== 'string' || !isHex64(c.sha256) || !isNum(c.size)) return null
-      if (typeof c.mime !== 'string' || !(c.mime === IMAGE_MIME || isVideoMime(c.mime))) return null
+      if (typeof c.mime !== 'string' || !(c.mime === IMAGE_MIME || c.mime === GIF_MIME || isVideoMime(c.mime))) return null
       const mime = c.mime as MediaMime
       if (c.size <= 0 || c.size > maxBytesFor(mime) || !isB64(c.key, 32) || !isB64(c.iv, 12)) return null
       return {
@@ -189,6 +206,15 @@ export function decodePayload(content: string): Payload | null {
         ...(ttl ? { ttl } : {}),
       }
     }
+    case 'call':
+      if (!isMid(c.cid) || typeof c.video !== 'boolean' || typeof c.stun !== 'boolean' || !isSdp(c.sdp)) return null
+      return { t: 'call', cid: c.cid, video: c.video, stun: c.stun, sdp: c.sdp }
+    case 'call-ans':
+      if (!isMid(c.cid) || !isSdp(c.sdp)) return null
+      return { t: 'call-ans', cid: c.cid, sdp: c.sdp }
+    case 'call-end':
+      if (!isMid(c.cid) || !CALL_END.includes(c.reason as CallEndReason)) return null
+      return { t: 'call-end', cid: c.cid, reason: c.reason as CallEndReason }
     default:
       return null
   }

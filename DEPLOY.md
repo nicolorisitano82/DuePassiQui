@@ -84,7 +84,8 @@ Se dopo il caricamento compare una pagina bianca o un errore:
 ```json
 {
   "banner": { "enabled": true, "desktopSize": "728X90", "mobileSize": "320X50" },
-  "iubenda": { "enabled": true, "widgetId": "b56e0865-1bcb-4ea9-b057-2acf187b74de", "cookiePolicyId": 0 }
+  "iubenda": { "enabled": true, "widgetId": "b56e0865-1bcb-4ea9-b057-2acf187b74de", "cookiePolicyId": 60306337 },
+  "gifs": { "enabled": false, "apiKey": "", "rating": "pg" }
 }
 ```
 
@@ -117,6 +118,24 @@ Se dopo il caricamento compare una pagina bianca o un errore:
 
 Il banner pubblicitario gira isolato: non può leggere chat, chiave o posizione. Iubenda invece gira nella
 pagina (serve per mostrare il consenso), quindi è l'unico codice esterno con accesso all'app.
+
+### GIF (GIPHY)
+
+1. Crea un'app gratuita su developers.giphy.com (tipo **API**) e copia la chiave.
+2. In `config.json`: `"gifs": { "enabled": true, "apiKey": "LA_TUA_CHIAVE", "rating": "pg" }`.
+   `rating`: `g`, `pg` (predefinito), `pg-13` o `r`.
+3. Nella chat compare il pulsante **GIF**: tendenze, ricerca, "Powered by GIPHY".
+
+Solo chi invia contatta GIPHY (ricerca e anteprime). La GIF scelta viene scaricata e inviata cifrata via
+Blossom come una foto: chi riceve non contatta GIPHY. La chiave è visibile nel codice della pagina (come
+per ogni app web che usa GIPHY): è una chiave pubblica con limiti di uso, non un segreto.
+
+### Chiamate
+
+Attive di default (`"calls": { "enabled": true, "stunServers": [] }`). Audio e video vanno diretti tra i
+telefoni; se la connessione diretta non riesce, chi chiama può riprovare con un server STUN (vede solo
+l'IP). `stunServers` vuoto = lista pubblica a rotazione; per usare uno STUN proprio:
+`"stunServers": ["stun:stun.tuodominio.it:3478"]`. Con `"enabled": false` i pulsanti di chiamata spariscono.
 
 ## 6. Anteprima nei social
 

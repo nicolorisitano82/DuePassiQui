@@ -11,11 +11,20 @@ export type SiteConfig = {
   banner: { enabled: boolean; desktopSize: AdSize; mobileSize: AdSize }
   /** widgetId: l'ID nello script embed di Iubenda (embeds.iubenda.com/widgets/<widgetId>.js). */
   iubenda: { enabled: boolean; widgetId: string; cookiePolicyId: number }
+  /** GIF da GIPHY: chiave API gratuita (developers.giphy.com). Senza chiave la funzione è spenta. */
+  gifs: { enabled: boolean; apiKey: string; rating: GifRating }
+  /** Chiamate dirette; stunServers vuoto = lista pubblica predefinita (usata solo se si sceglie STUN). */
+  calls: { enabled: boolean; stunServers: string[] }
 }
+
+export type GifRating = 'g' | 'pg' | 'pg-13' | 'r'
+const RATINGS: GifRating[] = ['g', 'pg', 'pg-13', 'r']
 
 export const DEFAULT_CONFIG: SiteConfig = {
   banner: { enabled: false, desktopSize: '728X90', mobileSize: '320X50' },
   iubenda: { enabled: false, widgetId: '', cookiePolicyId: 0 },
+  gifs: { enabled: false, apiKey: '', rating: 'pg' },
+  calls: { enabled: true, stunServers: [] },
 }
 
 const size = (x: unknown, d: AdSize): AdSize =>
@@ -27,6 +36,13 @@ function parse(raw: unknown): SiteConfig {
   const c = (raw ?? {}) as Record<string, Record<string, unknown> | undefined>
   const b = c.banner ?? {}
   const i = c.iubenda ?? {}
+  const g = c.gifs ?? {}
+  const k = c.calls ?? {}
+  const stunServers = Array.isArray(k.stunServers)
+    ? k.stunServers.filter((u): u is string => typeof u === 'string' && /^stuns?:[a-z0-9.-]+(:\d{1,5})?$/i.test(u)).slice(0, 10)
+    : []
+  const apiKey = typeof g.apiKey === 'string' && /^[A-Za-z0-9]{16,64}$/.test(g.apiKey) ? g.apiKey : ''
+  const rating = RATINGS.includes(g.rating as GifRating) ? (g.rating as GifRating) : 'pg'
   // Solo un UUID: l'URL dello script lo costruisce l'app, il file di configurazione non può indicarne altri.
   const widgetId = typeof i.widgetId === 'string' && UUID.test(i.widgetId) ? i.widgetId.toLowerCase() : ''
   return {
@@ -42,6 +58,8 @@ function parse(raw: unknown): SiteConfig {
       // Facoltativo: serve solo per i link a privacy e cookie policy.
       cookiePolicyId: posInt(i.cookiePolicyId),
     },
+    gifs: { enabled: g.enabled === true && apiKey !== '', apiKey, rating },
+    calls: { enabled: k.enabled !== false, stunServers },
   }
 }
 

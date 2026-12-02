@@ -1,4 +1,4 @@
-import { PHOTO_MAX_SIDE, PHOTO_QUALITY, MAX_PHOTO_B64 } from './config'
+import { PHOTO_MAX_SIDE, PHOTO_QUALITY, MAX_PHOTO_B64, MAX_IMAGE_BYTES } from './config'
 import { tr } from '../i18n'
 
 /**
@@ -51,4 +51,16 @@ export async function compressPhoto(file: Blob): Promise<string> {
   } finally {
     bitmap.close()
   }
+}
+
+/**
+ * GIF: inviata così com'è, per non perdere l'animazione. Il formato GIF non contiene dati EXIF
+ * né posizione. Si controlla solo che sia davvero una GIF e non troppo grande.
+ */
+export async function prepareGif(file: Blob): Promise<Blob> {
+  if (file.size > MAX_IMAGE_BYTES) throw new Error(tr().err.fileTooBig)
+  const head = new Uint8Array(await file.slice(0, 6).arrayBuffer())
+  const sig = String.fromCharCode(...head)
+  if (sig !== 'GIF87a' && sig !== 'GIF89a') throw new Error(tr().err.notImage)
+  return file.type === 'image/gif' ? file : new Blob([file], { type: 'image/gif' })
 }

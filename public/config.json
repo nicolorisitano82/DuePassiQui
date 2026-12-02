@@ -8,5 +8,14 @@
     "enabled": true,
     "widgetId": "b56e0865-1bcb-4ea9-b057-2acf187b74de",
     "cookiePolicyId": 60306337
+  },
+  "gifs": {
+    "enabled": true,
+    "apiKey": "W5krUSKelAq9EKCXfPnIOEZnJ1FXW1iC",
+    "rating": "pg"
+  },
+  "calls": {
+    "enabled": true,
+    "stunServers": []
   }
 }

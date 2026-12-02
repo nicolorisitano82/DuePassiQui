@@ -4,6 +4,13 @@ import type { ViewTimer } from '../lib/protocol'
 import type { Tab } from '../App'
 import { session, type Delivery, type Msg } from '../lib/session'
 import { useI18n } from '../i18n'
+import { downloadGif, type Gif } from '../lib/gifs'
+import { GifPicker } from './GifPicker'
+import { WaitScene } from '../three/WaitScene'
+import { useSite } from './site'
+import {
+  IconAlert, IconBack, IconCamera, IconCheck, IconClock, IconDoubleCheck, IconFlame, IconLock, IconMore, IconPhone, IconPin, IconSend, IconVideo,
+} from './icons'
 import { Badge, Tags, msgPreview, lastMessage, pendingElsewhere, useSession, useTick } from './common'
 
 type MediaMsg = Extract<Msg, { kind: 'media' }>
@@ -26,6 +33,8 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const [busy, setBusy] = useState<string | null>(null)
   const [picked, setPicked] = useState<File | null>(null)
   const [viewing, setViewing] = useState<string | null>(null)
+  const [gifOpen, setGifOpen] = useState(false)
+  const { config } = useSite()
   const endRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   useTick(15000)
@@ -71,6 +80,18 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
     }
   }
 
+  const sendGif = async (g: Gif) => {
+    setGifOpen(false)
+    setBusy(L.sendingGif)
+    try {
+      await session.sendMedia(pubkey, await downloadGif(g))
+    } catch (e) {
+      alert((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const shareLoc = async () => {
     if (!confirm(L.confirmLocation)) return
     setBusy(L.locating)
@@ -86,18 +107,30 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       <header className="chat-head">
         {!wide && (
           <button className="icon back" onClick={back} aria-label={L.back}>
-            ←{elsewhere > 0 && <span className="unread dot">{elsewhere}</span>}
+            <IconBack size={24} />
+            {elsewhere > 0 && <span className="unread dot">{elsewhere}</span>}
           </button>
         )}
-        <Badge pubkey={pubkey} size={32} />
+        <Badge pubkey={pubkey} size={36} />
         <div className="grow">
           <div className="who">{conv.profile.nick}</div>
-          <div className="muted small">
+          <div className="sub">
+            {active && <IconLock size={12} strokeWidth={2.2} />}
             {active ? L.encrypted : conv.status === 'outgoing' ? L.waitingAccept : L.inactive}
           </div>
         </div>
+        {active && config.calls.enabled && (
+          <>
+            <button className="icon accent" onClick={() => void session.calls.start(pubkey, false)} aria-label={t.call.startVoice} title={t.call.startVoice}>
+              <IconPhone size={21} />
+            </button>
+            <button className="icon accent" onClick={() => void session.calls.start(pubkey, true)} aria-label={t.call.startVideo} title={t.call.startVideo}>
+              <IconVideo size={23} />
+            </button>
+          </>
+        )}
         <button className="icon" onClick={() => setMenu((m) => !m)} aria-label={L.menu}>
-          ⋯
+          <IconMore size={24} />
         </button>
         {menu && (
           <div className="menu" onClick={() => setMenu(false)}>
@@ -116,12 +149,25 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
           <p className="desc">{conv.profile.description}</p>
           <Tags tags={conv.profile.tags} />
         </div>
+        {conv.status === 'outgoing' && session.me && (
+          <div className="chat-wait">
+            <WaitScene
+              mode="signal"
+              me={session.me}
+              peer={pubkey}
+              tone={matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'}
+            />
+            <p className="muted small">{L.waitingAccept}</p>
+          </div>
+        )}
         {conv.messages.map((m) => (
           <Bubble key={m.id} m={m} pubkey={pubkey} onOpen={setViewing} />
         ))}
         {busy && <div className="sys">{busy}</div>}
         <div ref={endRef} />
       </div>
+
+      {active && gifOpen && <GifPicker onPick={sendGif} onClose={() => setGifOpen(false)} />}
 
       {active && picked && (
         <div className="sheet">
@@ -132,7 +178,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             </button>
             {VIEW_TIMERS.map((t) => (
               <button key={t} className="chip hot" onClick={() => sendPicked(t)}>
-                🔥 {t} s
+                <IconFlame size={15} /> {t} s
               </button>
             ))}
           </div>
@@ -146,7 +192,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       {active ? (
         <form className="composer" onSubmit={submit}>
           <button type="button" className="icon" onClick={shareLoc} title={L.shareLocation} aria-label={L.shareLocation}>
-            📍
+            <IconPin />
           </button>
           <button
             type="button"
@@ -155,8 +201,19 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             title={L.sendMedia}
             aria-label={L.sendMedia}
           >
-            📷
+            <IconCamera />
           </button>
+          {config.gifs.enabled && (
+            <button
+              type="button"
+              className="icon gif-btn"
+              onClick={() => (setPicked(null), setGifOpen((o) => !o))}
+              title={L.gif}
+              aria-label={L.gif}
+            >
+              GIF
+            </button>
+          )}
           <input
             ref={fileRef}
             type="file"
@@ -171,8 +228,8 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             placeholder={L.messagePh}
             maxLength={2000}
           />
-          <button className="primary" type="submit" disabled={!text.trim()}>
-            {L.send}
+          <button className="send" type="submit" disabled={!text.trim()} aria-label={L.send} title={L.send}>
+            <IconSend size={18} />
           </button>
         </form>
       ) : (
@@ -224,7 +281,12 @@ function Switcher({ current, openChat, goTab }: { current: string; openChat: (pk
   )
 }
 
-const deliveryLabel: Record<Delivery, string> = { sending: '…', sent: '✓', delivered: '✓✓', failed: '!' }
+const deliveryIcon: Record<Delivery, React.ReactNode> = {
+  sending: <IconClock size={12} strokeWidth={2.2} />,
+  sent: <IconCheck size={13} />,
+  delivered: <IconDoubleCheck size={15} />,
+  failed: <IconAlert size={12} strokeWidth={2.2} />,
+}
 
 function Bubble({ m, pubkey, onOpen }: { m: Msg; pubkey: string; onOpen: (id: string) => void }) {
   const L = useI18n().t.chat
@@ -239,8 +301,7 @@ function Bubble({ m, pubkey, onOpen }: { m: Msg; pubkey: string; onOpen: (id: st
         {time}
         {m.delivery && (
           <span className={`tick ${m.delivery}`} title={L.delivery[m.delivery]}>
-            {' '}
-            {deliveryLabel[m.delivery]}
+            {deliveryIcon[m.delivery]}
           </span>
         )}
       </span>
@@ -270,10 +331,15 @@ function MediaBody({ m }: { m: MediaMsg }) {
         ))}
       {m.state === 'loading' && (
         <span className="text">
-          {m.media === 'video' ? '🎥' : '📷'} {mine ? L.uploading : L.downloading(pct(m.progress))}
+          {m.media === 'video' ? <IconVideo size={16} /> : <IconCamera size={16} />}{' '}
+          {mine ? L.uploading : L.downloading(pct(m.progress))}
         </span>
       )}
-      {m.state === 'failed' && <span className="text">⚠️ {m.note ?? L.unavailable(label)}</span>}
+      {m.state === 'failed' && (
+        <span className="text with-icon">
+          <IconAlert size={16} /> {m.note ?? L.unavailable(label)}
+        </span>
+      )}
       {m.state === 'ready' && m.note && <span className="small muted-on">{m.note}</span>}
     </div>
   )
@@ -286,7 +352,9 @@ function TimedBody({ m, onOpen }: { m: MediaMsg; onOpen: () => void }) {
   if (m.from === 'me') {
     return (
       <span className="text">
-        {L.timedSent(what, m.ttl ?? 0)}
+        <span className="with-icon">
+          <IconFlame size={16} /> {L.timedSent(what, m.ttl ?? 0)}
+        </span>
         <br />
         <span className="small muted-on">
           {m.state === 'loading'
@@ -300,13 +368,33 @@ function TimedBody({ m, onOpen }: { m: MediaMsg; onOpen: () => void }) {
       </span>
     )
   }
-  if (m.opened) return <span className="text muted-on">{L.seenByMe(what)}</span>
-  if (m.state === 'failed') return <span className="text">⚠️ {m.note ?? L.unavailable(what)}</span>
-  if (m.state === 'loading') return <span className="text">{L.timedDownloading(what, pct(m.progress))}</span>
+  if (m.opened) {
+    return (
+      <span className="text muted-on with-icon">
+        <IconFlame size={16} /> {L.seenByMe(what)}
+      </span>
+    )
+  }
+  if (m.state === 'failed') {
+    return (
+      <span className="text with-icon">
+        <IconAlert size={16} /> {m.note ?? L.unavailable(what)}
+      </span>
+    )
+  }
+  if (m.state === 'loading') {
+    return (
+      <span className="text with-icon">
+        <IconFlame size={16} /> {L.timedDownloading(what, pct(m.progress))}
+      </span>
+    )
+  }
   return (
     <button className="timed-open" onClick={onOpen}>
       <span>
-        🔥 <b>{L.timedLabel(what)}</b> · {m.ttl} s
+        <span className="with-icon">
+          <IconFlame size={17} /> <b>{L.timedLabel(what)}</b> · {m.ttl} s
+        </span>
       </span>
       <span className="small muted-on">{L.tapToView}</span>
     </button>
@@ -370,12 +458,20 @@ function TimedViewer({ pubkey, m, onClose }: { pubkey: string; m: MediaMsg; onCl
 function LocBody({ m }: { m: Extract<Msg, { kind: 'loc' }> }) {
   const L = useI18n().t.chat
   const expired = Date.now() > m.exp
-  if (expired) return <span className="text muted">{L.locExpired}</span>
+  if (expired) {
+    return (
+      <span className="text with-icon muted-on">
+        <IconPin size={16} /> {L.locExpired}
+      </span>
+    )
+  }
   const until = new Date(m.exp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   const url = `https://www.openstreetmap.org/?mlat=${m.lat.toFixed(6)}&mlon=${m.lon.toFixed(6)}#map=18/${m.lat.toFixed(6)}/${m.lon.toFixed(6)}`
   return (
     <span className="text">
-      {L.locValid(Math.round(m.acc), until)}
+      <span className="with-icon">
+        <IconPin size={16} /> {L.locValid(Math.round(m.acc), until)}
+      </span>
       <br />
       <a href={url} target="_blank" rel="noopener noreferrer">
         {L.openMap}

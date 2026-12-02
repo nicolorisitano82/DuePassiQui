@@ -4,6 +4,8 @@ import { Chat } from './ui/Chat'
 import { ChatsTab, PeersTab } from './ui/Nearby'
 import { ProfileTab } from './ui/Profile'
 import { AdBanner, BottomDock } from './ui/site'
+import { CallScreen } from './ui/CallScreen'
+import { IconChat, IconNearby, IconPerson, Logo } from './ui/icons'
 import { Setup } from './ui/Setup'
 import { Badge, lastMessage, msgPreview, pendingElsewhere, useSession, useWide } from './ui/common'
 import { tr, useI18n } from './i18n'
@@ -50,7 +52,7 @@ export default function App() {
   const header = (
     <header className="top">
       <div className="brand">
-        <span className="logo" />
+        <Logo />
         DuePassiQui
       </div>
       <StatusPill />
@@ -66,7 +68,12 @@ export default function App() {
     )
   }
 
-  const toastLayer = <Toasts toasts={toasts.list} onOpen={(pk) => (toasts.dismissFor(pk), setChat(pk))} />
+  const toastLayer = (
+    <>
+      <Toasts toasts={toasts.list} onOpen={(pk) => (toasts.dismissFor(pk), setChat(pk))} />
+      <CallScreen />
+    </>
+  )
 
   const tabContent =
     tab === 'peers' ? (
@@ -131,10 +138,10 @@ function TabBar({ tab, onTab, chatOpen }: { tab: Tab; onTab: (t: Tab) => void; c
   const { t } = useI18n()
   const nearby = Object.keys(st.peers).filter((pk) => !st.convs[pk]).length
   const pending = pendingElsewhere(st.convs, chatOpen)
-  const items: { id: Tab; icon: string; label: string; badge?: number; dot?: boolean }[] = [
-    { id: 'peers', icon: '📡', label: t.app.tabPeers, badge: nearby, dot: false },
-    { id: 'chats', icon: '💬', label: t.app.tabChats, badge: pending, dot: true },
-    { id: 'profile', icon: '👤', label: t.app.tabProfile },
+  const items: { id: Tab; icon: React.ReactNode; label: string; badge?: number; dot?: boolean }[] = [
+    { id: 'peers', icon: <IconNearby size={25} />, label: t.app.tabPeers, badge: nearby, dot: false },
+    { id: 'chats', icon: <IconChat size={24} />, label: t.app.tabChats, badge: pending, dot: true },
+    { id: 'profile', icon: <IconPerson size={24} />, label: t.app.tabProfile },
   ]
   return (
     <nav className="tabbar" aria-label={t.app.sections}>
@@ -146,7 +153,7 @@ function TabBar({ tab, onTab, chatOpen }: { tab: Tab; onTab: (t: Tab) => void; c
           onClick={() => onTab(it.id)}
         >
           <span className="tab-icon" aria-hidden>
-            <span className="tab-emoji">{it.icon}</span>
+            {it.icon}
             {!!it.badge && <span className={`tab-badge ${it.dot ? 'hot' : ''}`}>{it.badge}</span>}
           </span>
           <span className="tab-label">{it.label}</span>
@@ -204,7 +211,7 @@ function Toasts({ toasts, onOpen }: { toasts: Toast[]; onOpen: (pk: string) => v
     <div className="toasts" role="status" aria-live="polite">
       {toasts.map((t) => (
         <button key={t.id} className="toast" onClick={() => onOpen(t.pubkey)}>
-          <Badge pubkey={t.pubkey} size={28} />
+          <Badge pubkey={t.pubkey} size={34} />
           <span className="grow">
             <b>{t.nick}</b>
             <span className="toast-text">{t.text}</span>

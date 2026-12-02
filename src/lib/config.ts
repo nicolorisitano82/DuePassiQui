@@ -134,3 +134,31 @@ export const VIEW_TIMERS = [10, 20, 30] as const
 
 /** Se l'altra persona non conferma lo scaricamento, il file viene cancellato comunque. */
 export const BLOB_DELETE_AFTER_MS = 10 * 60_000
+
+// ---------- Chiamate ----------
+
+/**
+ * Server STUN pubblici, usati SOLO se l'utente sceglie "Riprova con server STUN" dopo che la
+ * connessione diretta non è riuscita. Ne vengono scelti 2 a caso per chiamata: nessun fornitore
+ * vede abbastanza chiamate da ricostruire abitudini. Lo STUN vede solo l'indirizzo IP, mai
+ * audio o video. Sovrascrivibili da config.json ("calls.stunServers"), es. con uno STUN proprio.
+ */
+export const PUBLIC_STUN = [
+  'stun:stun.cloudflare.com:3478',
+  'stun:stun.l.google.com:19302',
+  'stun:stun1.l.google.com:19302',
+  'stun:stun2.l.google.com:19302',
+  'stun:stun3.l.google.com:19302',
+  'stun:stun4.l.google.com:19302',
+  'stun:global.stun.twilio.com:3478',
+  'stun:stun.nextcloud.com:443',
+  'stun:stun.sipgate.net:3478',
+]
+
+/** Attesa della risposta prima di considerare la chiamata senza risposta. */
+export const CALL_RING_MS = 45_000
+/** Tempo concesso alla connessione diretta (o via STUN) per stabilirsi. */
+export const CALL_CONNECT_MS = 20_000
+/** Raccolta degli indirizzi prima di inviare offerta o risposta. */
+export const CALL_GATHER_MS = 2_500
+export const CALL_GATHER_STUN_MS = 5_000

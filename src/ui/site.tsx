@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { getConsent, onConsent, startConsent } from '../lib/consent'
 import { useI18n } from '../i18n'
+import { session } from '../lib/session'
 import { DEFAULT_CONFIG, loadSiteConfig, type AdSize, type SiteConfig } from '../lib/siteConfig'
 
 // ---------- Stato del sito: configurazione e consenso ----------
@@ -17,6 +18,7 @@ const setSite = (p: Partial<SiteState>) => {
 export function initSite() {
   void loadSiteConfig().then((config) => {
     setSite({ config, loaded: true })
+    session.setStunServers(config.calls.stunServers)
     onConsent((c) => setSite({ consent: c.ads }))
     startConsent(config.iubenda)
     setSite({ consent: getConsent().ads })

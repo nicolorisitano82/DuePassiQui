@@ -1,4 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { orbs } from '../three/orbs'
 import { RADIUS_OPTIONS } from '../lib/config'
 import type { Radius } from '../lib/protocol'
 import { session, type Conv, type Msg } from '../lib/session'
@@ -17,10 +18,22 @@ export function useTick(ms: number) {
   }, [ms])
 }
 
-/** Colore stabile derivato dalla chiave di sessione: distingue le persone senza volti né nomi. */
-export function Badge({ pubkey, size = 40 }: { pubkey: string; size?: number }) {
+/**
+ * Avatar senza volti né foto: una sfera "liquida" animata (three.js), unica per ogni chiave.
+ * Sotto c'è un cerchio sfumato negli stessi colori: è la base, e il ripiego senza WebGL.
+ */
+export function Badge({ pubkey, size = 46 }: { pubkey: string; size?: number }) {
+  const ref = useRef<HTMLCanvasElement>(null)
   const hue = parseInt(pubkey.slice(0, 6), 16) % 360
   const hue2 = (hue + 50) % 360
+  const dpr = Math.min(2, typeof devicePixelRatio === 'number' ? devicePixelRatio : 1)
+
+  useEffect(() => {
+    const c = ref.current
+    if (!c) return
+    return orbs.register(c, pubkey)
+  }, [pubkey])
+
   return (
     <div
       className="badge"
@@ -28,9 +41,11 @@ export function Badge({ pubkey, size = 40 }: { pubkey: string; size?: number }) 
       style={{
         width: size,
         height: size,
-        background: `linear-gradient(135deg, hsl(${hue} 65% 55%), hsl(${hue2} 65% 45%))`,
+        background: `radial-gradient(circle at 35% 30%, hsl(${hue} 70% 72% / .55), hsl(${hue2} 55% 30% / .9) 75%)`,
       }}
-    />
+    >
+      <canvas ref={ref} width={Math.round(size * dpr)} height={Math.round(size * dpr)} />
+    </div>
   )
 }
 
@@ -53,8 +68,8 @@ export function msgPreview(m: Msg | undefined): string {
   if (m.kind === 'text') return m.text
   const c = tr().common
   if (m.kind === 'loc') return c.location
-  const what = m.media === 'video' ? c.video : c.photo
-  return m.ttl ? c.timed(what) : `${m.media === 'video' ? '🎥' : '📷'} ${what}`
+  const what = m.gif ? 'GIF' : m.media === 'video' ? c.video : c.photo
+  return m.ttl ? c.timed(what) : what
 }
 
 /** Ultimo messaggio "vero" (non di sistema) di una conversazione. */
