@@ -130,7 +130,7 @@ export function pendingElsewhere(convs: Record<string, Conv>, except: string | n
   )
 }
 
-/** Scelta della distanza: 1, 2, 5 o 10 km. */
+/** Scelta della distanza: 1, 2, 5, 10 o 20 km. */
 export function RadiusPicker({ value, onChange }: { value: Radius; onChange: (r: Radius) => void }) {
   return (
     <div className="radius" role="radiogroup" aria-label={tr().common.distance}>

@@ -189,3 +189,12 @@ export const IconGroup = (p: P) => (
     <path d="M1.8 17.5c.4-1.9 1.7-3.1 3.4-3.3M22.2 17.5c-.4-1.9-1.7-3.1-3.4-3.3" />
   </Svg>
 )
+
+/** Regolazioni (cursori): scelta dei dispositivi. */
+export const IconSliders = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
+    <circle cx="15" cy="7" r="2.2" />
+    <circle cx="9" cy="17" r="2.2" />
+  </Svg>
+)

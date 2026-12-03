@@ -1,6 +1,7 @@
 import { CALL_CONNECT_MS, CALL_GATHER_MS, CALL_GATHER_STUN_MS, CALL_RING_MS } from './config'
 import { gather, pickStun } from './calls'
 import type { Payload } from './protocol'
+import { freshTrack, getUserMediaPreferred, setDevicePref, type DeviceKind } from './media'
 
 /**
  * Chiamate di gruppo, solo audio, senza alcun server multimediale.
@@ -126,10 +127,7 @@ export class GroupCalls {
     this.set({ gid, cid, phase: 'joining', startedBy, present, links: {}, speaking: [], muted: false, minimized: false })
     let local: MediaStream
     try {
-      local = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: false,
-      })
+      local = await getUserMediaPreferred(true, false)
     } catch {
       this.set({ phase: 'failed', error: 'media' })
       return
@@ -164,6 +162,27 @@ export class GroupCalls {
     if (this.state?.phase === 'ringing' || this.state?.phase === 'failed') {
       clearTimeout(this.ringTimer)
       this.set(null)
+    }
+  }
+
+  /** Cambio di microfono (o altoparlante, applicato dall'interfaccia) durante la chiamata. */
+  async setDevice(kind: DeviceKind, id: string | undefined) {
+    setDevicePref(kind, id)
+    const st = this.state
+    if (kind !== 'mic' || !st?.local) return
+    try {
+      const track = await freshTrack('audio', id)
+      const cur = this.state
+      if (!cur?.local || cur.cid !== st.cid) return track.stop()
+      track.enabled = !cur.muted
+      await Promise.all([...this.pcs.values()].map((pc) => pc.getSenders().find((s) => s.track?.kind === 'audio')?.replaceTrack(track)))
+      cur.local.getAudioTracks().forEach((t) => (cur.local!.removeTrack(t), t.stop()))
+      cur.local.addTrack(track)
+      const local = new MediaStream(cur.local.getTracks())
+      this.meterAdd(this.d.me() ?? 'me', local)
+      this.set({ local })
+    } catch {
+      /* microfono non disponibile: si resta su quello attuale */
     }
   }
 

@@ -725,6 +725,7 @@ class Session {
         tags: [
           ['g', this.state.cell], // zona ~1 km: per chi cerca entro 1-2 km
           ['g', this.state.cell.slice(0, 5)], // zona ~5 km: per chi cerca entro 5-10 km
+          ['g', this.state.cell.slice(0, 4)], // zona ~20-40 km: per chi cerca entro 20 km
           ['t', APP_TAG],
           ['expiration', String(now + Math.ceil(PEER_TTL_MS / 1000))],
         ],

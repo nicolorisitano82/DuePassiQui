@@ -1,11 +1,13 @@
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import type { CallState } from '../lib/calls'
 import { session } from '../lib/session'
 import { useI18n } from '../i18n'
 import { WaitScene } from '../three/WaitScene'
 import { Badge, useSession, useTick } from './common'
+import { DeviceSheet } from './Devices'
+import { applySpeaker, useDevices } from '../lib/media'
 import {
-  IconFlip, IconHangup, IconMic, IconMicOff, IconPhone, IconVideo, IconVideoOff,
+  IconFlip, IconHangup, IconMic, IconMicOff, IconPhone, IconSliders, IconVideo, IconVideoOff,
 } from './icons'
 
 const calls = session.calls
@@ -18,14 +20,17 @@ function useCall() {
  * Collega uno stream a un elemento <video>/<audio>. Callback ref: funziona anche quando
  * l'elemento compare dopo lo stream (es. il video remoto appare solo a chiamata attiva).
  */
-function useStream<T extends HTMLMediaElement>(stream?: MediaStream) {
+function useStream<T extends HTMLMediaElement>(stream?: MediaStream, speaker = false) {
+  const out = useDevices().prefs.speaker
   return useCallback(
     (el: T | null) => {
       if (!el) return
       if (el.srcObject !== (stream ?? null)) el.srcObject = stream ?? null
+      if (speaker) applySpeaker(el) // uscita audio scelta (dove il browser lo consente)
       if (stream) void el.play().catch(() => {})
     },
-    [stream],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [stream, speaker, out],
   )
 }
 
@@ -47,9 +52,10 @@ function CallView({ call }: { call: CallState }) {
   const L = t.call
   useTick(1000)
   const nick = st.convs[call.peer]?.profile.nick ?? '—'
-  const remoteVideo = useStream<HTMLVideoElement>(call.remote)
+  const remoteVideo = useStream<HTMLVideoElement>(call.remote, true)
   const localVideo = useStream<HTMLVideoElement>(call.local)
-  const remoteAudio = useStream<HTMLAudioElement>(call.video ? undefined : call.remote)
+  const remoteAudio = useStream<HTMLAudioElement>(call.video ? undefined : call.remote, true)
+  const [devices, setDevices] = useState(false)
 
   const hasRemoteVideo = call.video && !!call.remote?.getVideoTracks().length && call.phase === 'active'
   const status =
@@ -64,7 +70,7 @@ function CallView({ call }: { call: CallState }) {
             ? L.connectingStun
             : L.connecting
           : call.phase === 'active'
-            ? `${fmt(Date.now() - (call.startedAt ?? Date.now()))} · ${call.stun ? L.viaStun : L.direct}`
+            ? `${fmt(Date.now() - (call.startedAt ?? Date.now()))} · ${call.stun ? L.viaStun : L.direct}${call.quality === 'low' ? ` · ${L.quality.low}` : ''}`
             : call.phase === 'ended'
               ? L.ended[call.reason as keyof typeof L.ended] ?? L.ended.hangup
               : call.reason === 'media'
@@ -76,6 +82,7 @@ function CallView({ call }: { call: CallState }) {
                     : L.failedDirect
 
   const ringing = call.phase === 'incoming'
+  const live = call.phase !== 'failed' && call.phase !== 'ended'
   const waiting = call.phase === 'outgoing' || call.phase === 'connecting'
 
   return (
@@ -92,6 +99,13 @@ function CallView({ call }: { call: CallState }) {
           muted
         />
       )}
+
+      {live && (
+        <button className="call-gear" onClick={() => setDevices(true)} aria-label={t.devices.open} title={t.devices.open}>
+          <IconSliders size={22} />
+        </button>
+      )}
+      {devices && live && <DeviceSheet video={call.video} onPick={(k, id) => void calls.setDevice(k, id)} onClose={() => setDevices(false)} />}
 
       <div className="call-top">
         {/* In attesa di risposta o di collegamento: la scena mostra cosa sta succedendo. */}
@@ -110,7 +124,14 @@ function CallView({ call }: { call: CallState }) {
           )
         )}
         <div className="call-name">{nick}</div>
-        <div className="call-status">{status}</div>
+        <div className="call-status">
+          {status}
+          {call.phase === 'active' && call.video && call.quality && call.quality !== 'low' && (
+            <span className="call-quality" title={call.kbps ? `${call.kbps} kbit/s` : undefined}>
+              {L.quality[call.quality]}
+            </span>
+          )}
+        </div>
       </div>
 
       <div className="call-bottom">

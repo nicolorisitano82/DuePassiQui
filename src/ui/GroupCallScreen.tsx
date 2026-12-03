@@ -1,10 +1,12 @@
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import type { GroupCallState } from '../lib/groupCalls'
 import { session } from '../lib/session'
 import { useI18n } from '../i18n'
 import { MeshScene, type MeshPeer } from '../three/MeshScene'
 import { Badge, memberNick, useSession, useTick } from './common'
-import { IconHangup, IconMic, IconMicOff, IconPhone, IconBack } from './icons'
+import { IconHangup, IconMic, IconMicOff, IconPhone, IconBack, IconSliders } from './icons'
+import { DeviceSheet } from './Devices'
+import { applySpeaker, useDevices } from '../lib/media'
 
 const gc = session.groupCalls
 
@@ -14,13 +16,16 @@ export function useGroupCall() {
 
 /** Audio di un partecipante: resta suonando anche con la schermata ridotta. */
 function PeerAudio({ stream }: { stream: MediaStream }) {
+  const out = useDevices().prefs.speaker
   const ref = useCallback(
     (el: HTMLAudioElement | null) => {
       if (!el) return
       if (el.srcObject !== stream) el.srcObject = stream
+      applySpeaker(el)
       void el.play().catch(() => {})
     },
-    [stream],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [stream, out],
   )
   return <audio ref={ref} autoPlay />
 }
@@ -63,6 +68,7 @@ function GroupCallView({ call }: { call: GroupCallState }) {
   const { t } = useI18n()
   const L = t.gcall
   useTick(1000)
+  const [devices, setDevices] = useState(false)
   const conv = st.convs[call.gid]
   const me = session.me
   if (!conv || !me) return null
@@ -86,6 +92,12 @@ function GroupCallView({ call }: { call: GroupCallState }) {
 
   return (
     <div className="call gcall" role="dialog" aria-label={L.start}>
+      {call.phase !== 'failed' && (
+        <button className="call-gear" onClick={() => setDevices(true)} aria-label={t.devices.open} title={t.devices.open}>
+          <IconSliders size={22} />
+        </button>
+      )}
+      {devices && <DeviceSheet video={false} onPick={(k, id) => void gc.setDevice(k, id)} onClose={() => setDevices(false)} />}
       <div className="call-top">
         <MeshScene className="call-scene gcall-scene" me={me} peers={peers} speaking={call.speaking} />
         <div className="call-name">{conv.profile.nick}</div>

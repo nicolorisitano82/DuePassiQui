@@ -16,15 +16,16 @@ export const GEOHASH_PRECISION = 6
  * Distanze selezionabili (km). La visibilità è reciproca: due persone si vedono solo se sono
  * entro la distanza minore tra le due scelte.
  */
-export const RADIUS_OPTIONS = [1, 2, 5, 10] as const
+export const RADIUS_OPTIONS = [1, 2, 5, 10, 20] as const
 export const DEFAULT_RADIUS_KM = 2
 
 /**
- * Precisione delle celle ascoltate: 6 caratteri (~1 km) fino a 2 km, 5 caratteri (~5 km) oltre.
- * Con celle da 1 km un raggio di 10 km richiederebbe ~800 celle per richiesta ai relay; con celle
- * da 5 km ne bastano ~40. La distanza esatta si filtra poi sul telefono.
+ * Precisione delle celle ascoltate: 6 caratteri (~1 km) fino a 2 km, 5 caratteri (~5 km) fino a
+ * 10 km, 4 caratteri (~20-40 km) oltre. Con celle da 1 km un raggio di 10 km richiederebbe ~800
+ * celle per richiesta ai relay; con celle da 5 km ne bastano ~40, ma a 20 km sarebbero ~250: lì
+ * bastano poche celle da 4 caratteri. La distanza esatta si filtra poi sul telefono.
  */
-export const listenPrecision = (radiusKm: number) => (radiusKm <= 2 ? 6 : 5)
+export const listenPrecision = (radiusKm: number) => (radiusKm <= 2 ? 6 : radiusKm <= 10 ? 5 : 4)
 
 /**
  * Precisione con cui si scelgono i relay di presenza: 4 caratteri ≈ 39 × 19.5 km (una città).

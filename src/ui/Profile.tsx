@@ -6,6 +6,8 @@ import { LangPicker, RadiusPicker, useSession } from './common'
 import { cookiePolicyUrl, openConsentPreferences, privacyPolicyUrl } from '../lib/consent'
 import { useSite } from './site'
 import { setNotifications, setNotifyText, useNotify } from '../lib/notify'
+import { setDevicePref } from '../lib/media'
+import { DevicePicker } from './Devices'
 
 const host = (u: string) => u.replace('wss://', '')
 
@@ -72,6 +74,13 @@ export function ProfileTab() {
       </section>
 
       <NotifySettings />
+
+      <section className="card">
+        <h2>{t.devices.title}</h2>
+        <DevicePicker video onPick={setDevicePref} />
+        <p className="muted small">{t.devices.hint}</p>
+        <p className="muted small">{t.devices.adaptive}</p>
+      </section>
 
       <section className="card">
         <h2>{t.lang.label}</h2>
