@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { MAX_DESCRIPTION, MAX_NICK, MAX_TAGS } from '../lib/config'
+import { MAX_DESCRIPTION, MAX_NICK, MAX_TAGS, SOURCE_URL } from '../lib/config'
 import { session } from '../lib/session'
 import { useI18n } from '../i18n'
 import { LangPicker, RadiusPicker, useSession } from './common'
@@ -8,6 +8,7 @@ import { useSite } from './site'
 import { setNotifications, setNotifyText, useNotify } from '../lib/notify'
 import { setDevicePref } from '../lib/media'
 import { DevicePicker } from './Devices'
+import { TrustSettings } from './Trust'
 
 const host = (u: string) => u.replace('wss://', '')
 
@@ -75,6 +76,8 @@ export function ProfileTab() {
 
       <NotifySettings />
 
+      <TrustSettings />
+
       <section className="card">
         <h2>{t.devices.title}</h2>
         <DevicePicker video onPick={setDevicePref} />
@@ -129,6 +132,9 @@ export function LegalLinks() {
     <nav className="legal" aria-label={t.legal.aria}>
       <a href={t.legal.guideUrl} target="_blank" rel="noopener">
         {t.legal.guide}
+      </a>
+      <a href={SOURCE_URL} target="_blank" rel="noopener noreferrer">
+        {t.legal.source}
       </a>
       {iub.enabled && iub.cookiePolicyId > 0 && (
         <>

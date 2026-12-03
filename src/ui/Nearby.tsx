@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { TrustBadges } from './Trust'
+import { useTrust } from '../lib/identity'
 import { session, type Conv } from '../lib/session'
 import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME } from '../lib/config'
 import { IconGroup } from './icons'
@@ -18,7 +20,11 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
   const [filter, setFilter] = useState<AvailabilityKind | null>(null)
   useTick(5000)
   const now = Date.now()
-  const all = Object.values(st.peers).filter((p) => !st.convs[p.pubkey])
+  const minVouches = useTrust().trust.minVouches
+  const visible = Object.values(st.peers).filter((p) => !st.convs[p.pubkey])
+  // Filtro Fiducia: solo chi ha abbastanza attestati di incontro.
+  const all = visible.filter((p) => !minVouches || (st.reputation[p.pubkey]?.count ?? 0) >= minVouches)
+  const hidden = visible.length - all.length
   // Filtro "Disponibile per": compaiono solo le attività che qualcuno in zona ha scelto.
   const kinds = AVAILABILITY.filter((k) => all.some((p) => p.av?.k === k && p.av.until > now))
   const active = filter && kinds.includes(filter) ? filter : null
@@ -65,6 +71,7 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
             ))}
           </div>
         )}
+        {hidden > 0 && <p className="muted small trust-hidden">{t.trust.hidden(hidden)}</p>}
         {peers.length === 0 ? (
           <div className="empty">
             <div className="pulse" />
@@ -110,6 +117,7 @@ export function ChatsTab({ openChat, selected }: ListProps) {
                     <div className="who">{c.profile.nick}</div>
                     <p className="desc">{c.profile.description}</p>
                     <Tags tags={c.profile.tags} />
+                    <TrustBadges pubkey={c.pubkey} profile={c.profile} />
                     <ReportWarn pubkey={c.pubkey} />
                     {c.messages[0]?.kind === 'text' && <p className="quote">“{c.messages[0].text}”</p>}
                   </div>
@@ -325,7 +333,7 @@ function PeerCard({ peer, onSent }: { peer: Presence; onSent: () => void }) {
           )}
           <p className="desc">{peer.description}</p>
           <Tags tags={peer.tags} />
-          {peer.vc ? <p className="vc-tag">✓ {t.verify.peer(peer.vc)}</p> : null}
+          <TrustBadges pubkey={peer.pubkey} profile={peer} />
           <ReportWarn pubkey={peer.pubkey} />
         </div>
       </div>

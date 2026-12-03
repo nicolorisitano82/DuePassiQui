@@ -203,3 +203,21 @@ export const POST_HOURS = [1, 3, 6] as const
 /** Gruppi aperti: l'annuncio scade dopo 10 minuti e chi gestisce il gruppo lo rinnova ogni 4. */
 export const OPEN_GROUP_TTL_S = 10 * 60
 export const OPEN_GROUP_REFRESH_MS = 4 * 60_000
+
+/**
+ * Attestati di incontro di persona (NIP-32, kind 1985, spazio "duepassiqui"): pubblici, firmati da
+ * chi ha incontrato, con proof-of-work. Si cercano sui relay scelti dalla chiave della persona.
+ */
+export const KIND_VOUCH = 1985
+export const VOUCH_NS = 'duepassiqui'
+export const VOUCH_POW = 16
+/** Quanto resta valida in memoria la reputazione letta dai relay. */
+export const REP_CACHE_MS = 10 * 60_000
+/**
+ * Da questa data gli annunci senza biglietto d'ingresso (ticket.ts) vengono ignorati. Prima si
+ * accettano, per dare tempo a tutti di aggiornare l'app.
+ */
+export const TICKET_REQUIRED_FROM = Date.parse('2027-01-15T00:00:00Z')
+
+/** Codice sorgente (GPL-3.0): la licenza chiede di renderlo disponibile a chi usa l'app. */
+export const SOURCE_URL = 'https://github.com/nicolorisitano82/DuePassiQui'

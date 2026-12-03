@@ -1,4 +1,5 @@
 import { getPow } from 'nostr-tools/nip13'
+import { validTicket } from './ticket'
 import type { NostrEvent } from 'nostr-tools/pure'
 import {
   APP_TAG,
@@ -28,7 +29,13 @@ import {
 export type Profile = { nick: string; description: string; tags: string[] }
 
 /** inbox: relay su cui la persona riceve i messaggi (solo relay della lista ufficiale). */
-export type Presence = Profile & { pubkey: string; cell: string; at: number; radius: number; inbox: string[]; av?: Availability; vc?: number }
+export type Presence = Profile & {
+  pubkey: string; cell: string; at: number; radius: number; inbox: string[]; av?: Availability; vc?: number
+  /** Biglietto d'ingresso valido (prova di lavoro sulla chiave, vedi ticket.ts). */
+  ticket?: boolean
+  /** Identità con reputazione: la stessa chiave nelle sessioni successive. */
+  rep?: boolean
+}
 
 /**
  * "Disponibile per": cosa ti va di fare adesso e fino a quando (ms). Scade da solo: dopo `until`
@@ -49,11 +56,12 @@ export type Radius = (typeof RADIUS_OPTIONS)[number]
 export const isRadius = (x: unknown): x is Radius => (RADIUS_OPTIONS as readonly unknown[]).includes(x)
 
 /** `r`: distanza scelta (km). Serve a chi riceve per applicare la visibilità reciproca. */
-export function presenceContent(p: Profile, radius: Radius, inbox: string[], av?: Availability | null, vc = 0): string {
+export function presenceContent(p: Profile, radius: Radius, inbox: string[], av?: Availability | null, vc = 0, tk?: string, rep = false): string {
   const a = av && av.until > Date.now() ? { av: { k: av.k, u: Math.floor(av.until / 1000) } } : {}
   // vc: persone che mi hanno incontrato di persona in questa sessione (dichiarato da me, non verificabile).
   const v = vc > 0 ? { vc: Math.min(vc, 99) } : {}
-  return JSON.stringify({ app: APP_TAG, n: p.nick, d: p.description, t: p.tags, r: radius, ib: inbox, ...a, ...v })
+  const id = { ...(tk ? { tk } : {}), ...(rep ? { rep: 1 } : {}) }
+  return JSON.stringify({ app: APP_TAG, n: p.nick, d: p.description, t: p.tags, r: radius, ib: inbox, ...a, ...v, ...id })
 }
 
 function parseAv(x: unknown, nowSec: number): Availability | undefined {
@@ -114,7 +122,9 @@ export function parsePresence(ev: NostrEvent, nowSec: number): Presence | Leave 
     const inbox = cleanInbox(c.ib)
     const av = parseAv(c.av, nowSec)
     const vc = typeof c.vc === 'number' && Number.isInteger(c.vc) && c.vc > 0 && c.vc < 100 ? { vc: c.vc } : {}
-    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000, radius, inbox, ...(av ? { av } : {}), ...vc }
+    const ticket = validTicket(ev.pubkey, c.tk) ? { ticket: true } : {}
+    const rep = c.rep === 1 ? { rep: true } : {}
+    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000, radius, inbox, ...(av ? { av } : {}), ...vc, ...ticket, ...rep }
   } catch {
     return null
   }

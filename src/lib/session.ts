@@ -79,6 +79,10 @@ import { Calls } from './calls'
 import { GroupCalls } from './groupCalls'
 import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from './store'
 import { tr } from '../i18n'
+import { blockedForever, longIdentity, longKey, rememberBlock, rememberMet, saveTicket, trust } from './identity'
+import { mineTicket, validTicket } from './ticket'
+import { bytesToHex } from '@noble/hashes/utils.js'
+import { KIND_VOUCH, REP_CACHE_MS, TICKET_REQUIRED_FROM, VOUCH_NS, VOUCH_POW } from './config'
 
 // ---------- Stato ----------
 
@@ -194,7 +198,12 @@ export type State = {
   board: BoardPost[]
   /** Gruppi aperti annunciati in zona. */
   zoneGroups: Record<string, ZoneGroup>
+  /** Attestati di incontro letti dai relay: chiave → reputazione (non salvato). */
+  reputation: Record<string, Reputation>
 }
+
+/** count: persone diverse che attestano di averla incontrata; known: quante di queste ho incontrato anch'io. */
+export type Reputation = { count: number; known: number; at: number }
 
 export type BoardPost = { id: string; pubkey: string; nick: string; text: string; at: number; exp: number }
 export type ZoneGroup = { gid: string; name: string; admin: string; count: number; at: number; exp: number; inbox: string[] }
@@ -355,6 +364,8 @@ class Session {
   private theirNearFix = new Map<string, Fix & { at: number }>()
   private nearRef = new Map<string, number>() // distanza di riferimento per il verso (m)
   private verCodes = new Map<string, { code: string; exp: number; tries: number }>()
+  private ticket: string | undefined
+  private repLoading = new Map<string, Promise<Reputation | null>>()
   private zoneSub: { close: () => void } | null = null
   private zoneDelSub: { close: () => void } | null = null
   private hiddenPosts = new Set<string>()
@@ -433,6 +444,7 @@ class Session {
       approach: {},
       board: [],
       zoneGroups: {},
+      reputation: {},
     }
   }
 
@@ -594,8 +606,11 @@ class Session {
     this.releaseLock = release
     // Sessione salvata (browser chiuso senza disattivarsi): stessa chiave, stesse chat.
     const saved = this.state.remember ? loadSession() : null
-    this.sk = saved ? fromHex(saved.sk) : generateSecretKey()
+    // Identità con reputazione (facoltativa): stessa chiave a ogni attivazione.
+    const long = saved ? null : longKey(generateSecretKey)
+    this.sk = saved ? fromHex(saved.sk) : long ? long.sk : generateSecretKey()
     this.pk = getPublicKey(this.sk)
+    this.prepareTicket(epoch)
     this.pool = new SimplePool({ enablePing: true, enableReconnect: true })
     this.seen = new Set(saved?.seen ?? [])
     this.leftAt.clear()
@@ -697,7 +712,7 @@ class Session {
     this.teardown()
     this.set({
       status: 'idle', error: null, peers: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET, savedChats: 0,
-      nickSuffix: null, nickClash: null,
+      nickSuffix: null, nickClash: null, reputation: {},
     })
   }
 
@@ -732,6 +747,8 @@ class Session {
     this.ogAnnouncedAt.clear()
     this.theirNearFix.clear()
     this.verCodes.clear()
+    this.repLoading.clear()
+    this.ticket = undefined
     this.reportsBy.clear()
     this.typingSentAt.clear()
     clearTimeout(this.typingTimer)
@@ -870,7 +887,12 @@ class Session {
           ['t', APP_TAG],
           ['expiration', String(now + Math.ceil(PEER_TTL_MS / 1000))],
         ],
-        content: leave ? leaveContent() : presenceContent(this.publicProfile(), this.state.radius, this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)), this.state.available, this.verifiedCount()),
+        content: leave
+          ? leaveContent()
+          : presenceContent(
+              this.publicProfile(), this.state.radius, this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)),
+              this.state.available, 0, this.ticket, this.isLongIdentity(),
+            ),
       },
       POW_DIFFICULTY,
     )
@@ -884,9 +906,11 @@ class Session {
   }
 
   private onPresence(ev: NostrEvent) {
-    if (ev.pubkey === this.pk || this.state.blocked.includes(ev.pubkey)) return
+    if (ev.pubkey === this.pk || this.isBlocked(ev.pubkey)) return
     const p = parsePresence(ev, Math.floor(Date.now() / 1000))
     if (!p) return
+    // Senza biglietto d'ingresso (dopo il periodo di transizione): annuncio ignorato.
+    if (!('gone' in p) && !p.ticket && Date.now() >= TICKET_REQUIRED_FROM) return
     if ('gone' in p) {
       if ((this.leftAt.get(p.pubkey) ?? 0) >= p.at) return
       this.leftAt.set(p.pubkey, p.at)
@@ -917,6 +941,7 @@ class Session {
     if (prev && p.at > prev.at) this.checkNickClash(p)
     // Nuovo arrivato: ci annunciamo subito, così ci vede senza aspettare il prossimo giro.
     if (!prev && Date.now() - this.lastPresenceAt > 3_000) this.publishPresence()
+    if (!prev) void this.lookupRep(p.pubkey)
   }
 
   private prunePeers() {
@@ -952,16 +977,24 @@ class Session {
     if (rumor.kind !== 14 || this.seen.has(rumor.id)) return
     this.seen.add(rumor.id)
     const from = rumor.pubkey
-    if (from === this.pk || this.state.blocked.includes(from)) return
+    if (from === this.pk || this.isBlocked(from)) return
     const payload = decodePayload(rumor.content)
     if (payload) this.onPayload(from, payload)
   }
 
-  private onPayload(from: string, p: Payload) {
+  private onPayload(from: string, p: Payload, trustChecked = false) {
     if (isGroupPayload(p)) return this.onGroupPayload(from, p)
     const conv = this.state.convs[from]
     if (conv?.group) return // una chiave di gruppo non è una persona
     const at = Date.now()
+
+    // "Richieste solo da chi è stato incontrato di persona": prima si leggono gli attestati.
+    if (p.t === 'req' && !conv && trust().verifiedRequests && !trustChecked) {
+      void this.lookupRep(from).then((rep) => {
+        if ((rep?.count ?? 0) >= 1) this.onPayload(from, p, true)
+      })
+      return
+    }
 
     if (p.t === 'req') {
       this.noteInbox(from, p.ib)
@@ -1415,6 +1448,8 @@ class Session {
 
   block(pubkey: string) {
     if (this.state.convs[pubkey]?.group) return
+    // Ricordato su questo dispositivo anche dopo "Disattiva" (vedi identity.ts).
+    rememberBlock(pubkey, this.state.peers[pubkey] ?? this.state.convs[pubkey]?.profile)
     void this.closeChat(pubkey)
     for (const c of Object.values(this.state.convs)) if (c.group) this.groupCalls.peerGone(c.pubkey, pubkey)
     const peers = { ...this.state.peers }
@@ -1695,7 +1730,113 @@ class Session {
     if (this.state.convs[key]?.verified) return
     this.updateConv(key, { verified: true })
     this.sys(key, tr().verify.done)
+    // Attestato pubblico di incontro: vale anche nelle sessioni future, se l'altra persona ha
+    // un'identità con reputazione.
+    rememberMet(key)
+    void this.publishVouch(key).then(() => setTimeout(() => void this.lookupRep(key, true), 3_000))
     if (this.pool && this.state.cell) this.publishPresence() // conteggio "incontrato di persona" aggiornato
+  }
+
+  // ---------- Fiducia: biglietto d'ingresso, attestati, blocchi ricordati ----------
+
+  private isBlocked(pk: string) {
+    return this.state.blocked.includes(pk) || blockedForever(pk)
+  }
+
+  /** La chiave in uso è quella dell'identità con reputazione. */
+  isLongIdentity() {
+    const id = longIdentity()
+    return !!(id && this.sk && trust().long && id.sk === bytesToHex(this.sk))
+  }
+
+  /** Biglietto d'ingresso: salvato con l'identità con reputazione, altrimenti calcolato ora. */
+  private prepareTicket(epoch: number) {
+    const pk = this.pk
+    if (!pk) return
+    const saved = this.isLongIdentity() ? longIdentity()?.ticket : undefined
+    if (saved && validTicket(pk, saved)) {
+      this.ticket = saved
+      return
+    }
+    this.ticket = undefined
+    mineTicket(pk)
+      .then((t) => {
+        if (epoch !== this.epoch || this.pk !== pk) return
+        this.ticket = t
+        if (this.isLongIdentity()) saveTicket(t)
+        if (this.state.cell) this.publishPresence() // annuncio di nuovo, ora con il biglietto
+      })
+      .catch(() => {
+        /* Worker non disponibile: si resta senza biglietto */
+      })
+  }
+
+  private repRelays(pk: string) {
+    return this.keyRelays(`rep:${pk}`, uniq([...PRESENCE_POOL, ...INBOX_POOL]))
+  }
+
+  /** Attestato pubblico "ci siamo incontrati di persona" (NIP-32), con proof-of-work. */
+  private async publishVouch(target: string) {
+    if (!this.pool || !this.sk || !this.pk) return
+    const now = Math.floor(Date.now() / 1000)
+    const mined = minePow(
+      {
+        kind: KIND_VOUCH,
+        pubkey: this.pk,
+        created_at: now,
+        tags: [['L', VOUCH_NS], ['l', 'met', VOUCH_NS], ['p', target], ['t', APP_TAG]],
+        content: '',
+      },
+      VOUCH_POW,
+    )
+    const ev = finalizeEvent({ kind: mined.kind, created_at: mined.created_at, tags: mined.tags, content: mined.content }, this.sk)
+    const relays = uniq([...(await this.repRelays(target)), ...this.state.extraRelays])
+    await Promise.allSettled(this.pool.publish(relays, ev))
+  }
+
+  /**
+   * Reputazione di una persona: chi attesta di averla incontrata di persona. Ogni autore conta una
+   * volta; servono proof-of-work e firma valida (verificata dal pool). Attestati falsi da chiavi
+   * create apposta restano possibili: per questo conta di più "known", gli attestati di persone
+   * che ho incontrato anch'io.
+   */
+  lookupRep(pk: string, force = false): Promise<Reputation | null> {
+    const cached = this.state.reputation[pk]
+    if (!force && cached && Date.now() - cached.at < REP_CACHE_MS) return Promise.resolve(cached)
+    const running = this.repLoading.get(pk)
+    if (running) return running
+    const pool = this.pool
+    const epoch = this.epoch
+    if (!pool) return Promise.resolve(null)
+    const job = (async () => {
+      try {
+        const relays = uniq([...(await this.repRelays(pk)), ...this.state.extraRelays])
+        const evs = await pool.querySync(relays, { kinds: [KIND_VOUCH], '#p': [pk], '#L': [VOUCH_NS] }, { maxWait: 4_000 })
+        if (epoch !== this.epoch) return null
+        const authors = new Set<string>()
+        for (const ev of evs) {
+          if (ev.pubkey === pk || getPow(ev.id) < VOUCH_POW) continue
+          if (!ev.tags.some((t) => t[0] === 'l' && t[1] === 'met' && t[2] === VOUCH_NS)) continue
+          if (!ev.tags.some((t) => t[0] === 'p' && t[1] === pk)) continue
+          authors.add(ev.pubkey)
+        }
+        const mine = new Set([
+          ...(longIdentity()?.met ?? []),
+          ...Object.values(this.state.convs).filter((c) => c.verified).map((c) => c.pubkey),
+          ...(this.pk ? [this.pk] : []),
+        ])
+        const known = [...authors].filter((a) => mine.has(a)).length
+        const rep: Reputation = { count: authors.size, known, at: Date.now() }
+        this.set({ reputation: { ...this.state.reputation, [pk]: rep } })
+        return rep
+      } catch {
+        return null
+      } finally {
+        this.repLoading.delete(pk)
+      }
+    })()
+    this.repLoading.set(pk, job)
+    return job
   }
 
   /** Persone incontrate di persona in questa sessione (dichiarato nell'annuncio). */
