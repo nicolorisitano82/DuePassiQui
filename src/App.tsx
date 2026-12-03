@@ -1,3 +1,4 @@
+import { SafeOverlay } from './ui/Safe'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { session, type Conv } from './lib/session'
 import { Chat } from './ui/Chat'
@@ -90,6 +91,7 @@ export default function App() {
       <Toasts toasts={toasts.list} onOpen={(pk) => (toasts.dismissFor(pk), setChat(pk))} />
       <CallScreen />
       <GroupCallScreen />
+      <SafeOverlay openChat={setChat} />
     </>
   )
 

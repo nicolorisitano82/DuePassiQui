@@ -49,7 +49,7 @@ export async function openSpot(cell: string, content: string): Promise<Record<st
 // ---------- Raccolta: le tracce trovate restano su questo dispositivo ----------
 
 const FOUND_KEY = 'duepassiqui.found'
-export type FoundSpot = { id: string; text: string; nick: string; at: number; foundAt: number }
+export type FoundSpot = { id: string; text: string; nick: string; at: number; foundAt: number; img?: boolean }
 
 export function loadFound(): FoundSpot[] {
   try {

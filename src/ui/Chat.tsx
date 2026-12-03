@@ -10,6 +10,7 @@ import { ReportSheet, ReportWarn } from './Report'
 import { VoiceBody, VoiceButton } from './Voice'
 import { NearBar, VerifySheet } from './Near'
 import { BeaconBanner, BeaconScreen, RouletteBar } from './Fun'
+import { SafeGuardBanner, SafeSheet } from './Safe'
 import { useGroupCall } from './GroupCallScreen'
 import { WaitScene } from '../three/WaitScene'
 import { useSite } from './site'
@@ -46,6 +47,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const [reacting, setReacting] = useState<string | null>(null)
   const [verifying, setVerifying] = useState(false)
   const [beacon, setBeacon] = useState(false)
+  const [safeOpen, setSafeOpen] = useState(false)
   const { config } = useSite()
   const gcall = useGroupCall()
   useSyncExternalStore(session.groupCalls.subscribe, session.groupCalls.getRev)
@@ -225,6 +227,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
                 )}
                 {active && <button onClick={() => setVerifying(true)}>{t.verify.action}</button>}
                 {active && <button onClick={() => setBeacon(true)}>{t.beacon.action}</button>}
+                {active && !session.mySafeDate() && <button onClick={() => setSafeOpen(true)}>{t.safe.action}</button>}
                 <button onClick={() => session.closeChat(pubkey)}>{L.close}</button>
                 <button className="danger" onClick={() => session.block(pubkey)}>
                   {L.block}
@@ -242,6 +245,8 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       {!group && <ReportWarn pubkey={pubkey} />}
       {!group && active && <NearBar pubkey={pubkey} />}
       {!group && active && <RouletteBar pubkey={pubkey} />}
+      {!group && <SafeGuardBanner pubkey={pubkey} />}
+      {!group && safeOpen && <SafeSheet withKey={pubkey} onClose={() => setSafeOpen(false)} />}
       {!group && active && !beacon && <BeaconBanner pubkey={pubkey} onOpen={() => setBeacon(true)} />}
       {!group && active && beacon && <BeaconScreen pubkey={pubkey} onClose={() => setBeacon(false)} />}
 

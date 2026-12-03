@@ -40,7 +40,7 @@ import {
   NEAR_TTL_MS,
   NEAR_SEND_MS,
 } from './config'
-import { deleteUploaded, downloadDecrypt, isAllowedBlobUrl, uploadEncrypted, type Uploaded } from './blossom'
+import { deleteUploaded, downloadDecrypt, isAllowedBlobUrl, uploadEncrypted, type BlobRef, type Uploaded } from './blossom'
 import { areaOf, cellDistanceKm, cellOf, preciseFix, watchFix, type Fix } from './geo'
 import { compressPhoto, prepareGif, preparePhoto } from './image'
 import { prepareVideo, probeVideo } from './video'
@@ -59,6 +59,8 @@ import {
   isVideoMime,
   isAudioMime,
   GIF_MIME,
+  IMAGE_MIME,
+  maxBytesFor,
   cleanPlace,
   MAX_VOICE_S,
   REACTIONS,
@@ -150,6 +152,11 @@ export type Conv = {
   pubkey: string
   /** Verifica di persona riuscita (codice a 4 cifre letto sull'altro telefono). */
   verified?: boolean
+  /**
+   * Appuntamento sicuro. role 'me': questa è la chat con il mio contatto fidato, che mi guarda le
+   * spalle. role 'guard': sono io il contatto fidato di questa persona.
+   */
+  safe?: SafeDate
   /** Chat nata dalla roulette: dura fino a `until`, poi resta solo se entrambi scelgono di continuare. */
   roulette?: { until: number; mine?: boolean; theirs?: boolean }
   group?: GroupInfo
@@ -218,7 +225,23 @@ export type State = {
   beacons: Record<string, number>
 }
 
-export type Spot = { id: string; pubkey: string; nick: string; text: string; at: number; exp: number }
+export type SafeFix = { lat: number; lon: number; acc: number; at: number }
+export type SafeDate = {
+  role: 'me' | 'guard'
+  until: number
+  withNick: string
+  startedAt: number
+  status: 'active' | 'ok' | 'late' | 'sos'
+  last?: SafeFix
+  /** Promemoria "tutto bene?" già mostrato (solo per role 'me'). */
+  reminded?: boolean
+}
+
+export type Spot = {
+  id: string; pubkey: string; nick: string; text: string; at: number; exp: number
+  /** Immagine allegata: in caricamento, pronta (object URL) o non disponibile. */
+  img?: { state: 'loading' | 'ready' | 'failed'; url?: string; gif?: boolean }
+}
 
 /** count: persone diverse che attestano di averla incontrata; known: quante di queste ho incontrato anch'io. */
 export type Reputation = { count: number; known: number; at: number }
@@ -550,7 +573,8 @@ class Session {
     const epoch = this.epoch
     const { presence, listen } = await this.presenceRelaysFor(cell)
     if (epoch !== this.epoch) return
-    const peers = Object.fromEntries(Object.entries(this.state.peers).filter(([, p]) => this.inRange(p)))
+    const peers = Object.fromEntries(Object.entries(this.peersNow()).filter(([, p]) => this.inRange(p)))
+    this.peersBuf = null
     this.set({ peers, net: { ...this.state.net, presence, listen } })
     this.subscribePresence()
     this.publishPresence()
@@ -779,6 +803,13 @@ class Session {
     this.theirNearFix.clear()
     this.verCodes.clear()
     this.repLoading.clear()
+    clearTimeout(this.repTimer)
+    this.repTimer = undefined
+    this.repQueue.forEach((resolve) => resolve(null))
+    this.repQueue.clear()
+    clearTimeout(this.peersTimer)
+    this.peersTimer = undefined
+    this.peersBuf = null
     this.ticket = undefined
     this.spotSub?.close()
     this.spotSub = null
@@ -945,6 +976,31 @@ class Session {
     return pubs
   }
 
+  // Con molte persone in zona arrivano decine di annunci al secondo: l'elenco si aggiorna subito
+  // in memoria (peersNow) ma si ridisegna al massimo una volta al secondo (0,3 s se sono poche).
+  private peersBuf: Record<string, Presence> | null = null
+  private peersTimer: ReturnType<typeof setTimeout> | undefined
+
+  private peersNow(): Record<string, Presence> {
+    return this.peersBuf ?? this.state.peers
+  }
+
+  private setPeers(peers: Record<string, Presence>) {
+    this.peersBuf = peers
+    if (this.peersTimer) return
+    const ms = Object.keys(peers).length > 30 ? 1_000 : 300
+    this.peersTimer = setTimeout(() => this.flushPeers(), ms)
+  }
+
+  private flushPeers() {
+    clearTimeout(this.peersTimer)
+    this.peersTimer = undefined
+    if (!this.peersBuf) return
+    const peers = this.peersBuf
+    this.peersBuf = null
+    this.set({ peers })
+  }
+
   private onPresence(ev: NostrEvent) {
     if (ev.pubkey === this.pk || this.isBlocked(ev.pubkey)) return
     const p = parsePresence(ev, Math.floor(Date.now() / 1000))
@@ -954,43 +1010,42 @@ class Session {
     if ('gone' in p) {
       if ((this.leftAt.get(p.pubkey) ?? 0) >= p.at) return
       this.leftAt.set(p.pubkey, p.at)
-      if (this.state.peers[p.pubkey]) {
-        const peers = { ...this.state.peers }
+      if (this.peersNow()[p.pubkey]) {
+        const peers = { ...this.peersNow() }
         delete peers[p.pubkey]
-        this.set({ peers })
+        this.setPeers(peers)
       }
       return
     }
     if ((this.leftAt.get(p.pubkey) ?? 0) >= p.at) return // annuncio ripetuto dopo l'uscita
-    const prev = this.state.peers[p.pubkey]
+    const prev = this.peersNow()[p.pubkey]
     if (!this.inRange(p)) {
       // Fuori distanza (per me o per lei/lui): non compare, e sparisce se c'era.
       if (prev) {
-        const peers = { ...this.state.peers }
+        const peers = { ...this.peersNow() }
         delete peers[p.pubkey]
-        this.set({ peers })
+        this.setPeers(peers)
       }
       return
     }
     if (prev && prev.at > p.at) return // a parità di secondo si accetta: può essere un cambio di nickname o profilo
     if (prev && prev.at === p.at && JSON.stringify(prev) === JSON.stringify(p)) return // stesso annuncio da più relay
     this.noteInbox(p.pubkey, p.inbox)
-    this.set({ peers: { ...this.state.peers, [p.pubkey]: p } })
+    this.setPeers({ ...this.peersNow(), [p.pubkey]: p })
     // Solo per chi rinnova l'annuncio (è attivo): un annuncio vecchio ripetuto da un relay
     // ("fantasma" di una sessione chiusa) non deve far cambiare nickname.
     if (prev && p.at > prev.at) this.checkNickClash(p)
     // Nuovo arrivato: ci annunciamo subito, così ci vede senza aspettare il prossimo giro.
     if (!prev && Date.now() - this.lastPresenceAt > 3_000) this.publishPresence()
-    if (!prev) void this.lookupRep(p.pubkey)
   }
 
   private prunePeers() {
     const now = Date.now()
     const peers = Object.fromEntries(
       // Annuncio scaduto, oppure fuori distanza dopo uno spostamento.
-      Object.entries(this.state.peers).filter(([, p]) => now - p.at < PEER_TTL_MS && this.inRange(p)),
+      Object.entries(this.peersNow()).filter(([, p]) => now - p.at < PEER_TTL_MS && this.inRange(p)),
     )
-    if (Object.keys(peers).length !== Object.keys(this.state.peers).length) this.set({ peers })
+    if (Object.keys(peers).length !== Object.keys(this.peersNow()).length) this.setPeers(peers)
   }
 
   // --- messaggi privati: ricezione ---
@@ -1133,6 +1188,11 @@ class Session {
         return
       case 'faro':
         if (conv.status === 'active') this.onBeacon(from, p.on)
+        return
+      case 'safe':
+      case 'safe-u':
+      case 'safe-sos':
+        if (conv.status === 'active') this.onSafe(from, p)
         return
       case 'rl-k':
         if (conv.status === 'active') this.onRouletteKeep(from, p.keep)
@@ -1498,11 +1558,12 @@ class Session {
   block(pubkey: string) {
     if (this.state.convs[pubkey]?.group) return
     // Ricordato su questo dispositivo anche dopo "Disattiva" (vedi identity.ts).
-    rememberBlock(pubkey, this.state.peers[pubkey] ?? this.state.convs[pubkey]?.profile)
+    rememberBlock(pubkey, this.peersNow()[pubkey] ?? this.state.convs[pubkey]?.profile)
     void this.closeChat(pubkey)
     for (const c of Object.values(this.state.convs)) if (c.group) this.groupCalls.peerGone(c.pubkey, pubkey)
-    const peers = { ...this.state.peers }
+    const peers = { ...this.peersNow() }
     delete peers[pubkey]
+    this.peersBuf = null
     this.set({ blocked: [...this.state.blocked, pubkey], peers })
   }
 
@@ -1801,6 +1862,7 @@ class Session {
   }
 
   private spotTagOf = new Map<string, string>()
+  private spotUploads = new Map<string, Uploaded>()
 
   private subscribeSpots() {
     if (!this.pool || !this.spotCellNow || !this.state.net.listen.length) return
@@ -1814,7 +1876,7 @@ class Session {
     )
   }
 
-  private async onSpot(ev: NostrEvent, byTag: Map<string, string>) {
+  private async onSpot(ev: NostrEvent, byTag: Map<string, string>, preview?: Blob) {
     const now = Math.floor(Date.now() / 1000)
     if (ev.kind !== KIND_SPOT || getPow(ev.id) < SPOT_POW || this.isBlocked(ev.pubkey) || this.hiddenSpots.has(ev.id)) return
     if (this.state.spots.some((x) => x.id === ev.id)) return
@@ -1823,20 +1885,39 @@ class Session {
     const exp = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1])
     if (!cell || !exp || exp <= now || exp - ev.created_at > SPOT_MAX_DAYS * 86400 + 60) return
     const c = await openSpot(cell, ev.content)
-    if (!c || c.app !== APP_TAG || typeof c.text !== 'string' || typeof c.n !== 'string') return
-    const text = c.text.trim().slice(0, MAX_SPOT)
+    if (!c || c.app !== APP_TAG || typeof c.n !== 'string') return
+    const text = typeof c.text === 'string' ? c.text.trim().slice(0, MAX_SPOT) : ''
     const nick = cleanNick(c.n)
-    if (!text || !isValidNick(nick) || this.state.spots.some((x) => x.id === ev.id)) return
+    const ref = spotImage(c.img)
+    if ((!text && !ref) || !isValidNick(nick) || this.state.spots.some((x) => x.id === ev.id)) return
     this.spotTagOf.set(ev.id, tag)
-    const spot: Spot = { id: ev.id, pubkey: ev.pubkey, nick, text, at: ev.created_at * 1000, exp: exp * 1000 }
+    const spot: Spot = {
+      id: ev.id, pubkey: ev.pubkey, nick, text, at: ev.created_at * 1000, exp: exp * 1000,
+      ...(ref ? { img: { state: 'loading' as const, gif: ref.mime === GIF_MIME } } : {}),
+    }
     const spots = [spot, ...this.state.spots].sort((a, b) => b.at - a.at).slice(0, 50)
     // Raccolta: le tracce degli altri trovate qui restano sul dispositivo.
     let found = this.state.found
     if (ev.pubkey !== this.pk && !found.some((f) => f.id === ev.id)) {
-      found = [...found, { id: ev.id, text, nick, at: spot.at, foundAt: Date.now() }].slice(-200)
+      found = [...found, { id: ev.id, text, nick, at: spot.at, foundAt: Date.now(), ...(ref ? { img: true } : {}) }].slice(-200)
       saveFound(found)
     }
     this.set({ spots, found })
+    if (ref) void this.loadSpotImage(ev.id, ref, preview)
+  }
+
+  /** Scarica e decifra l'immagine di una traccia (la mia la mostro subito dall'anteprima locale). */
+  private async loadSpotImage(id: string, ref: BlobRef, preview?: Blob) {
+    const epoch = this.epoch
+    const patch = (img: NonNullable<Spot['img']>) =>
+      this.set({ spots: this.state.spots.map((x) => (x.id === id ? { ...x, img: { ...x.img, ...img } } : x)) })
+    try {
+      const blob = preview ?? (await downloadDecrypt(ref))
+      if (epoch !== this.epoch) return
+      patch({ state: 'ready', url: this.trackUrl(blob) })
+    } catch {
+      if (epoch === this.epoch) patch({ state: 'failed' })
+    }
   }
 
   /** Quanto manca prima di poter lasciare un'altra traccia (ms). */
@@ -1851,9 +1932,11 @@ class Session {
   }
 
   /** Lascia una traccia qui: posizione precisa una tantum, testo cifrato con la chiave della cella. */
-  async leaveSpot(text: string, days: number): Promise<string | null> {
+  async leaveSpot(text: string, days: number, file?: File | null): Promise<string | null> {
     const t = text.trim().slice(0, MAX_SPOT)
-    if (!t || !this.pool || !this.sk || !this.pk || this.spotWait() > 0) return tr().spots.notNow
+    if ((!t && !file) || !this.pool || !this.sk || !this.pk) return null
+    if (this.spotWait() > 0) return tr().spots.notNow
+    const sk = this.sk
     let fix: Fix
     try {
       fix = await preciseFix()
@@ -1863,19 +1946,35 @@ class Session {
     const cell = spotCell(fix.lat, fix.lon)
     const now = Math.floor(Date.now() / 1000)
     const exp = now + Math.min(SPOT_MAX_DAYS, Math.max(1, days)) * 86400
-    const content = await sealSpot(cell, { app: APP_TAG, text: t, n: this.myNick() })
+    // Immagine: ridotta (senza EXIF né GPS), cifrata con una chiave casuale e caricata su Blossom.
+    // La chiave viaggia dentro la traccia, cifrata a sua volta con la chiave del luogo.
+    let img: BlobRef | undefined
+    let preview: Blob | undefined
+    let uploaded: Uploaded | undefined
+    if (file) {
+      try {
+        preview = file.type === GIF_MIME ? await prepareGif(file) : await preparePhoto(file)
+        const up = await uploadEncrypted(preview, sk)
+        uploaded = up
+        img = { url: up.url, sha256: up.sha256, size: up.size, key: up.key, iv: up.iv, mime: up.mime }
+      } catch (e) {
+        return (e as Error).message || tr().err.photoConvert
+      }
+    }
+    const content = await sealSpot(cell, { app: APP_TAG, text: t, n: this.myNick(), ...(img ? { img } : {}) })
     const mined = minePow(
       { kind: KIND_SPOT, pubkey: this.pk, created_at: now, tags: [['x', spotTag(cell)], ['expiration', String(exp)]], content },
       SPOT_POW,
     )
     const ev = finalizeEvent({ kind: mined.kind, created_at: mined.created_at, tags: mined.tags, content: mined.content }, this.sk)
     this.pool.publish(uniq([...this.state.net.presence, ...this.state.net.listen]), ev).forEach((p) => p.catch(() => {}))
+    if (uploaded) this.spotUploads.set(ev.id, uploaded)
     try {
       localStorage.setItem('duepassiqui.lastSpot', String(Date.now()))
     } catch {
       /* ignora */
     }
-    await this.onSpot(ev, new Map(spotCellsAround(cell).map((c) => [spotTag(c), c])))
+    await this.onSpot(ev, new Map(spotCellsAround(cell).map((c) => [spotTag(c), c])), preview)
     return null
   }
 
@@ -1888,6 +1987,10 @@ class Session {
   deleteSpot(id: string) {
     const x = this.state.spots.find((s) => s.id === id)
     if (!x || x.pubkey !== this.pk || !this.sk || !this.pool) return
+    // Immagine caricata in questa sessione: si cancella anche dal server.
+    const up = this.spotUploads.get(id)
+    if (up) void deleteUploaded(up, this.sk).catch(() => {})
+    this.spotUploads.delete(id)
     const ev = finalizeEvent({ kind: 5, created_at: Math.floor(Date.now() / 1000), tags: [['e', id], ['k', String(KIND_SPOT)]], content: '' }, this.sk)
     this.pool.publish(uniq([...this.state.net.presence, ...this.state.net.listen]), ev).forEach((p) => p.catch(() => {}))
     this.hideSpot(id)
@@ -1940,6 +2043,128 @@ class Session {
     if (on) this.sys(from, tr().beacon.peerOn)
   }
 
+  // ---------- Appuntamento sicuro ----------
+  //
+  // Chi esce sceglie un contatto fidato (una sua chat). Il contatto riceve la posizione cifrata ogni
+  // 5 minuti e l'orario entro cui confermare. La scadenza la controlla il telefono del contatto:
+  // l'avviso parte anche se il mio telefono è spento, scarico o rubato. La persona che incontro
+  // non riceve nulla.
+
+  /** Il mio appuntamento in corso: la chat con il contatto fidato e lo stato. */
+  mySafeDate(): { key: string; safe: SafeDate } | null {
+    for (const c of Object.values(this.state.convs)) {
+      if (c.safe?.role === 'me' && c.safe.status === 'active' && c.status === 'active') return { key: c.pubkey, safe: c.safe }
+    }
+    return null
+  }
+
+  /** Chat a due attive che possono fare da contatto fidato (esclusa la persona che incontro). */
+  safeGuardians(except?: string) {
+    return Object.values(this.state.convs).filter((c) => !c.group && c.status === 'active' && !c.roulette && c.pubkey !== except)
+  }
+
+  async startSafe(guardian: string, withNick: string, minutes: number) {
+    const c = this.state.convs[guardian]
+    if (!c || c.group || c.status !== 'active' || this.mySafeDate()) return
+    const now = Date.now()
+    const until = now + Math.min(6 * 60, Math.max(15, minutes)) * 60_000
+    const safe: SafeDate = { role: 'me', until, withNick: cleanNick(withNick) || '—', startedAt: now, status: 'active' }
+    this.updateConv(guardian, { safe })
+    this.sys(guardian, tr().safe.startedMe(safe.withNick, hhmm(until)))
+    if (!(await this.send(guardian, { t: 'safe', on: true, until, with: safe.withNick }))) this.failNotice(guardian)
+    void this.sendSafeFix(guardian, false)
+  }
+
+  /** "Tutto ok": finisce l'appuntamento e lo dice al contatto. */
+  safeOk() {
+    const m = this.mySafeDate()
+    if (!m) return
+    this.updateConv(m.key, { safe: { ...m.safe, status: 'ok' } })
+    this.sys(m.key, tr().safe.okMe)
+    void this.send(m.key, { t: 'safe', on: false, until: m.safe.until, with: m.safe.withNick, ok: true })
+  }
+
+  /** Mi serve più tempo. */
+  safeExtend(minutes: number) {
+    const m = this.mySafeDate()
+    if (!m) return
+    const until = Math.max(m.safe.until, Date.now()) + minutes * 60_000
+    this.updateConv(m.key, { safe: { ...m.safe, until, reminded: false } })
+    void this.send(m.key, { t: 'safe', on: true, until, with: m.safe.withNick })
+  }
+
+  /** Aiuto: allarme immediato al contatto con la posizione precisa. */
+  async safeSos() {
+    const m = this.mySafeDate()
+    if (!m) return
+    this.sys(m.key, tr().safe.sosSentMe)
+    await this.sendSafeFix(m.key, true)
+  }
+
+  private safeFixAt = 0
+
+  private async sendSafeFix(key: string, sos: boolean) {
+    this.safeFixAt = Date.now()
+    let fix: Fix
+    try {
+      fix = await preciseFix()
+    } catch {
+      // Senza posizione l'allarme parte comunque, con l'ultima nota.
+      if (sos) void this.send(key, { t: 'safe-sos', lat: 0, lon: 0, acc: -1, at: Date.now() })
+      return
+    }
+    const p = { lat: fix.lat, lon: fix.lon, acc: Math.round(fix.acc), at: Date.now() }
+    void this.send(key, sos ? { t: 'safe-sos', ...p } : { t: 'safe-u', ...p })
+  }
+
+  /** Il contatto fidato ha visto l'allarme: torna a stato normale (resta in chat il messaggio). */
+  safeDismiss(key: string) {
+    const c = this.state.convs[key]
+    if (c?.safe?.role !== 'guard') return
+    this.updateConv(key, { safe: { ...c.safe, status: c.safe.status === 'sos' || c.safe.status === 'late' ? 'ok' : c.safe.status } })
+  }
+
+  private onSafe(from: string, p: Extract<Payload, { t: 'safe' | 'safe-u' | 'safe-sos' }>) {
+    const c = this.state.convs[from]
+    if (!c) return
+    const S = tr().safe
+    if (p.t === 'safe') {
+      if (p.on) {
+        const prev = c.safe?.role === 'guard' && c.safe.status !== 'ok' ? c.safe : null
+        const until = Math.min(p.until, Date.now() + 7 * 3600_000)
+        this.updateConv(from, {
+          safe: { role: 'guard', until, withNick: p.with, startedAt: prev?.startedAt ?? Date.now(), status: 'active', last: prev?.last },
+        })
+        this.sys(from, prev ? S.extendedGuard(hhmm(until)) : S.startedGuard(p.with, hhmm(until)))
+      } else if (c.safe?.role === 'guard') {
+        this.updateConv(from, { safe: { ...c.safe, status: 'ok' } })
+        this.sys(from, S.okGuard)
+      }
+      return
+    }
+    if (c.safe?.role !== 'guard') return
+    const fix: SafeFix | undefined = p.acc >= 0 ? { lat: p.lat, lon: p.lon, acc: p.acc, at: p.at } : c.safe.last
+    if (p.t === 'safe-u') return this.updateConv(from, { safe: { ...c.safe, last: fix } })
+    this.updateConv(from, { safe: { ...c.safe, status: 'sos', last: fix } })
+    this.sys(from, S.sosGuard)
+  }
+
+  private safeTick() {
+    const now = Date.now()
+    for (const c of Object.values(this.state.convs)) {
+      const s = c.safe
+      if (!s || s.status !== 'active') continue
+      if (s.role === 'guard' && now > s.until) {
+        // Nessun "tutto ok" entro l'orario: avviso.
+        this.updateConv(c.pubkey, { safe: { ...s, status: 'late' } })
+        this.sys(c.pubkey, tr().safe.lateGuard(c.profile.nick))
+      } else if (s.role === 'me') {
+        if (!s.reminded && now > s.until - 10 * 60_000) this.updateConv(c.pubkey, { safe: { ...s, reminded: true } })
+        if (now - this.safeFixAt > 5 * 60_000) void this.sendSafeFix(c.pubkey, false)
+      }
+    }
+  }
+
   // ---------- Roulette ----------
 
   /** "Sorprendimi": cerco qualcuno per qualche minuto (null = smetto). */
@@ -1969,6 +2194,7 @@ class Session {
   }
 
   private rouletteTick() {
+    this.safeTick()
     const now = Date.now()
     // Chat della roulette: scadenza, decisione, chiusura.
     for (const c of Object.values(this.state.convs)) {
@@ -2118,38 +2344,60 @@ class Session {
     if (!force && cached && Date.now() - cached.at < REP_CACHE_MS) return Promise.resolve(cached)
     const running = this.repLoading.get(pk)
     if (running) return running
+    if (!this.pool) return Promise.resolve(null)
+    // In coda: le richieste di più persone partono insieme (fino a 50 chiavi per richiesta).
+    const job = new Promise<Reputation | null>((resolve) => this.repQueue.set(pk, resolve))
+    this.repLoading.set(pk, job)
+    if (!this.repTimer) this.repTimer = setTimeout(() => void this.flushRep(), 400)
+    return job
+  }
+
+  private repQueue = new Map<string, (r: Reputation | null) => void>()
+  private repTimer: ReturnType<typeof setTimeout> | undefined
+
+  private async flushRep() {
+    this.repTimer = undefined
+    const batch = new Map(this.repQueue)
+    this.repQueue.clear()
     const pool = this.pool
     const epoch = this.epoch
-    if (!pool) return Promise.resolve(null)
-    const job = (async () => {
-      try {
-        const relays = uniq([...(await this.repRelays(pk)), ...this.state.extraRelays])
-        const evs = await pool.querySync(relays, { kinds: [KIND_VOUCH], '#p': [pk], '#L': [VOUCH_NS] }, { maxWait: 4_000 })
-        if (epoch !== this.epoch) return null
-        const authors = new Set<string>()
+    const done = (pk: string, r: Reputation | null) => {
+      this.repLoading.delete(pk)
+      batch.get(pk)?.(r)
+    }
+    if (!pool || !batch.size) return batch.forEach((_, pk) => done(pk, null))
+    // Gli attestati stanno sui relay scelti dalla chiave di ciascuno, tutti nel gruppo comune:
+    // chiedendo a tutto il gruppo basta una richiesta per molte persone.
+    const relays = uniq([...[...PRESENCE_POOL, ...INBOX_POOL].filter((u) => this.healthy.has(u)), ...this.state.extraRelays])
+    const pks = [...batch.keys()]
+    const authorsOf = new Map(pks.map((pk) => [pk, new Set<string>()]))
+    try {
+      for (let i = 0; i < pks.length; i += 50) {
+        const chunk = pks.slice(i, i + 50)
+        const evs = await pool.querySync(relays, { kinds: [KIND_VOUCH], '#p': chunk, '#L': [VOUCH_NS] }, { maxWait: 4_000 })
         for (const ev of evs) {
-          if (ev.pubkey === pk || getPow(ev.id) < VOUCH_POW) continue
-          if (!ev.tags.some((t) => t[0] === 'l' && t[1] === 'met' && t[2] === VOUCH_NS)) continue
-          if (!ev.tags.some((t) => t[0] === 'p' && t[1] === pk)) continue
-          authors.add(ev.pubkey)
+          if (getPow(ev.id) < VOUCH_POW || !ev.tags.some((t) => t[0] === 'l' && t[1] === 'met' && t[2] === VOUCH_NS)) continue
+          for (const t of ev.tags) {
+            if (t[0] === 'p' && t[1] !== ev.pubkey) authorsOf.get(t[1])?.add(ev.pubkey)
+          }
         }
-        const mine = new Set([
-          ...(longIdentity()?.met ?? []),
-          ...Object.values(this.state.convs).filter((c) => c.verified).map((c) => c.pubkey),
-          ...(this.pk ? [this.pk] : []),
-        ])
-        const known = [...authors].filter((a) => mine.has(a)).length
-        const rep: Reputation = { count: authors.size, known, at: Date.now() }
-        this.set({ reputation: { ...this.state.reputation, [pk]: rep } })
-        return rep
-      } catch {
-        return null
-      } finally {
-        this.repLoading.delete(pk)
       }
-    })()
-    this.repLoading.set(pk, job)
-    return job
+    } catch {
+      /* relay non raggiungibili: si riprova alla prossima richiesta */
+    }
+    if (epoch !== this.epoch) return batch.forEach((_, pk) => done(pk, null))
+    const mine = new Set([
+      ...(longIdentity()?.met ?? []),
+      ...Object.values(this.state.convs).filter((c) => c.verified).map((c) => c.pubkey),
+      ...(this.pk ? [this.pk] : []),
+    ])
+    const now = Date.now()
+    const reputation = { ...this.state.reputation }
+    for (const [pk, authors] of authorsOf) {
+      reputation[pk] = { count: authors.size, known: [...authors].filter((a) => mine.has(a)).length, at: now }
+    }
+    this.set({ reputation })
+    for (const pk of pks) done(pk, reputation[pk])
   }
 
   /** Persone incontrate di persona in questa sessione (dichiarato nell'annuncio). */
@@ -2783,3 +3031,19 @@ export const session = new Session()
 
 // Solo in sviluppo: accesso dalla console per i test manuali.
 if (import.meta.env.DEV) (window as unknown as { duepassiqui: Session }).duepassiqui = session
+
+/** Immagine allegata a una traccia: stesse regole dei file in chat (server noti, dimensioni, formato). */
+function spotImage(x: unknown): BlobRef | null {
+  const i = x as Record<string, unknown> | null
+  if (!i || typeof i !== 'object') return null
+  const { url, sha256, size, key, iv, mime } = i
+  if (typeof url !== 'string' || !isAllowedBlobUrl(url)) return null
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return null
+  if (mime !== IMAGE_MIME && mime !== GIF_MIME) return null
+  if (typeof size !== 'number' || size <= 0 || size > maxBytesFor(mime as typeof IMAGE_MIME)) return null
+  if (typeof key !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(key)) return null
+  if (typeof iv !== 'string' || !/^[A-Za-z0-9+/]{16}$/.test(iv)) return null
+  return { url, sha256, size, key, iv, mime: mime as typeof IMAGE_MIME }
+}
+
+const hhmm = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })

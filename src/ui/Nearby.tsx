@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { TrustBadges } from './Trust'
 import { RouletteCard, Spots } from './Fun'
 import { useTrust } from '../lib/identity'
@@ -11,6 +11,8 @@ import { Board, ZoneGroups } from './Zone'
 import { useI18n } from '../i18n'
 import { Badge, ConvBadge, GroupBadge, Tags, ago, convPreview, lastMessage, memberNick, useSession, useTick } from './common'
 
+const PAGE = 30
+
 type ListProps = { openChat: (pk: string) => void; selected: string | null }
 
 /** Tab "Vicini": persone disponibili in zona con cui non hai ancora una chat. */
@@ -19,6 +21,8 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
   const { t } = useI18n()
   const L = t.peers
   const [filter, setFilter] = useState<AvailabilityKind | null>(null)
+  // Con tante persone: prime 30, poi "Mostra altre" (una lista infinita non si scorre comunque).
+  const [limit, setLimit] = useState(PAGE)
   useTick(5000)
   const now = Date.now()
   const minVouches = useTrust().trust.minVouches
@@ -26,6 +30,11 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
   // Filtro Fiducia: solo chi ha abbastanza attestati di incontro.
   const all = visible.filter((p) => !minVouches || (st.reputation[p.pubkey]?.count ?? 0) >= minVouches)
   const hidden = visible.length - all.length
+  // Filtro Fiducia attivo: servono gli attestati di tutti (chiesti a gruppi, non uno per uno).
+  const visibleKeys = visible.map((p) => p.pubkey).join()
+  useEffect(() => {
+    if (minVouches) for (const pk of visibleKeys.split(',').filter(Boolean)) void session.lookupRep(pk)
+  }, [minVouches, visibleKeys])
   // Filtro "Disponibile per": compaiono solo le attività che qualcuno in zona ha scelto.
   const kinds = AVAILABILITY.filter((k) => all.some((p) => p.av?.k === k && p.av.until > now))
   const active = filter && kinds.includes(filter) ? filter : null
@@ -81,7 +90,16 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
             <p className="muted small">{L.refresh}</p>
           </div>
         ) : (
-          peers.map((p) => <PeerCard key={p.pubkey} peer={p} onSent={() => openChat(p.pubkey)} />)
+          <>
+            {peers.slice(0, limit).map((p) => (
+              <PeerCard key={p.pubkey} peer={p} onSent={() => openChat(p.pubkey)} />
+            ))}
+            {peers.length > limit && (
+              <button className="pill-btn show-more" onClick={() => setLimit((l) => l + PAGE)}>
+                {L.showMore(peers.length - limit)}
+              </button>
+            )}
+          </>
         )}
       </section>
       <Spots />
@@ -370,7 +388,7 @@ function PeerCard({ peer, onSent }: { peer: Presence; onSent: () => void }) {
             {L.hide}
           </button>
           <button className="ghost small" onClick={() => setReporting(true)}>
-            {t.report.action}
+            {t.report.short}
           </button>
           <button className="primary" onClick={() => setOpen(true)}>
             {L.talk}

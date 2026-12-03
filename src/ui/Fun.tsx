@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '../i18n'
 import { session } from '../lib/session'
 import { beaconColor, beaconSignature } from '../lib/beacon'
 import { MAX_SPOT } from '../lib/config'
 import { ago, useSession, useTick } from './common'
-import { IconDice, IconPin } from './icons'
+import { IconCamera, IconDice, IconPin } from './icons'
 
 // ---------- Tracce nei luoghi ----------
 
@@ -18,6 +18,10 @@ export function Spots() {
   const [days, setDays] = useState(3)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [file, setFile] = useState<File | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file])
+  useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview])
   useTick(30_000)
   const now = Date.now()
   const spots = st.spots.filter((x) => x.exp > now)
@@ -25,10 +29,11 @@ export function Spots() {
   const send = async () => {
     setBusy(true)
     setMsg(null)
-    const err = await session.leaveSpot(text, days)
+    const err = await session.leaveSpot(text, days, file)
     setBusy(false)
     if (err) return setMsg({ ok: false, text: err })
     setText('')
+    setFile(null)
     setOpen(false)
     setMsg({ ok: true, text: S.left })
   }
@@ -49,6 +54,28 @@ export function Spots() {
       {open && (
         <div className="card spot-compose">
           <textarea value={text} maxLength={MAX_SPOT} rows={3} placeholder={S.ph} onChange={(e) => setText(e.target.value)} autoFocus />
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(e) => {
+              setFile(e.target.files?.[0] ?? null)
+              e.target.value = ''
+            }}
+          />
+          {preview ? (
+            <div className="spot-preview">
+              <img src={preview} alt="" />
+              <button className="pill-btn" onClick={() => setFile(null)}>
+                {S.removePhoto}
+              </button>
+            </div>
+          ) : (
+            <button className="pill-btn spot-add-photo" onClick={() => fileRef.current?.click()}>
+              <IconCamera size={17} /> {S.addPhoto}
+            </button>
+          )}
           <div className="timer-row">
             {[1, 3, 7].map((d) => (
               <button key={d} className={`chip ${days === d ? 'on' : ''}`} onClick={() => setDays(d)}>
@@ -61,8 +88,8 @@ export function Spots() {
             <button className="ghost" onClick={() => setOpen(false)}>
               {t.common.cancel}
             </button>
-            <button className="primary" disabled={!text.trim() || busy} onClick={send}>
-              {busy ? S.locating : S.send}
+            <button className="primary" disabled={(!text.trim() && !file) || busy} onClick={send}>
+              {busy ? (file ? S.uploading : S.locating) : S.send}
             </button>
           </div>
         </div>
@@ -74,7 +101,16 @@ export function Spots() {
       ) : (
         spots.map((x) => (
           <div key={x.id} className="card spot">
-            <p className="spot-text">{x.text}</p>
+            {x.img && (
+              <div className={`spot-img ${x.img.state}`}>
+                {x.img.state === 'ready' && x.img.url ? (
+                  <img src={x.img.url} alt={x.text || S.photoAlt} loading="lazy" />
+                ) : (
+                  <span className="muted small">{x.img.state === 'failed' ? S.photoGone : S.photoLoading}</span>
+                )}
+              </div>
+            )}
+            {x.text && <p className="spot-text">{x.text}</p>}
             <div className="spot-meta">
               <span className="muted small">
                 {x.nick}
@@ -103,7 +139,7 @@ export function Spots() {
             <div className="spot-collection">
               {[...st.found].reverse().map((f) => (
                 <p key={f.id} className="small">
-                  “{f.text}” <span className="muted">— {f.nick}</span>
+                  {f.img && <IconCamera size={13} />} {f.text ? `“${f.text}”` : S.photoOnly} <span className="muted">— {f.nick}</span>
                 </p>
               ))}
               <button className="link small danger" onClick={() => session.forgetFound()}>

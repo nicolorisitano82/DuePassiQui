@@ -189,6 +189,11 @@ export type Payload =
   // Roulette: abbinamento reciproco nel giro `slot`, con il profilo (come una richiesta di chat).
   | { t: 'rl'; slot: number; n: string; d: string; tags: string[]; ib: string[] }
   | { t: 'rl-k'; keep: boolean } // dopo i 5 minuti: continuo / chiudo
+  // Appuntamento sicuro (a un contatto fidato): inizio/proroga (on), fine con "tutto ok" (ok),
+  // posizione periodica, richiesta d'aiuto. Il controllo della scadenza lo fa chi riceve.
+  | { t: 'safe'; on: boolean; until: number; with: string; ok?: boolean }
+  | { t: 'safe-u'; lat: number; lon: number; acc: number; at: number }
+  | { t: 'safe-sos'; lat: number; lon: number; acc: number; at: number }
   | { t: 'ack'; mid: string } // messaggio ricevuto
   | { t: 'got'; mid: string } // file scaricato: il mittente può cancellarlo dal server
   | { t: 'seen'; mid: string } // contenuto a tempo aperto (e quindi distrutto)
@@ -352,6 +357,16 @@ export function decodePayload(content: string): Payload | null {
       return typeof c.ok === 'boolean' ? { t: 'ver-ok', ok: c.ok } : null
     case 'faro':
       return typeof c.on === 'boolean' ? { t: 'faro', on: c.on } : null
+    case 'safe': {
+      if (typeof c.on !== 'boolean' || !isNum(c.until) || typeof c.with !== 'string') return null
+      const w = cleanNick(c.with)
+      return { t: 'safe', on: c.on, until: c.until, with: w || '—', ...(c.ok === true ? { ok: true } : {}) }
+    }
+    case 'safe-u':
+    case 'safe-sos':
+      if (!isNum(c.lat) || !isNum(c.lon) || !isNum(c.acc) || !isNum(c.at)) return null
+      if (Math.abs(c.lat) > 90 || Math.abs(c.lon) > 180) return null
+      return { t: c.t, lat: c.lat, lon: c.lon, acc: c.acc, at: c.at }
     case 'rl-k':
       return typeof c.keep === 'boolean' ? { t: 'rl-k', keep: c.keep } : null
     case 'rl': {

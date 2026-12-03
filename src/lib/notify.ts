@@ -98,8 +98,9 @@ export function openFromUrl(): string | null {
 
 // ---------- Invio ----------
 
-async function show(title: string, body: string, key: string, tag: string, urgent = false) {
-  if (!pref.on || !notifySupported() || Notification.permission !== 'granted') return
+async function show(title: string, body: string, key: string, tag: string, urgent = false, critical = false) {
+  // Allarmi di sicurezza: partono se il browser lo permette, anche se le notifiche normali sono spente.
+  if ((!pref.on && !critical) || !notifySupported() || Notification.permission !== 'granted') return
   if (document.visibilityState === 'visible') return // in primo piano bastano gli avvisi interni
   const opts = {
     body,
@@ -174,6 +175,24 @@ export function startNotifications() {
       }
     }
     prev = Object.fromEntries(Object.values(convs).map((c) => [c.pubkey, { unread: c.unread, status: c.status }]))
+  })
+
+  // Appuntamento sicuro: allarme al contatto fidato (anche ad app in background) e promemoria a chi esce.
+  const safeSeen = new Set<string>()
+  session.subscribe(() => {
+    const S = tr().safe
+    for (const c of Object.values(session.getState().convs)) {
+      const s = c.safe
+      if (!s) continue
+      const key = `${c.pubkey}:${s.startedAt}:${s.status}:${s.reminded ? 1 : 0}`
+      if (safeSeen.has(key)) continue
+      safeSeen.add(key)
+      if (s.role === 'guard' && (s.status === 'sos' || s.status === 'late')) {
+        void show(s.status === 'sos' ? S.alertSos(c.profile.nick) : S.alertLate(c.profile.nick), S.alertHint, c.pubkey, `safe-${c.pubkey}`, true, true)
+      } else if (s.role === 'me' && s.status === 'active' && s.reminded) {
+        void show(S.title, S.remind, c.pubkey, `safe-${c.pubkey}`, true)
+      }
+    }
   })
 
   let ringing: string | null = null
