@@ -12,6 +12,8 @@ export default defineConfig({
     VitePWA({
       registerType: 'prompt',
       includeAssets: ['icon.svg'],
+      // Tocco sulle notifiche locali: apre la chat giusta (public/notify-sw.js).
+      workbox: { importScripts: ['notify-sw.js'] },
       manifest: {
         name: 'DuePassiQui',
         short_name: 'DuePassiQui',

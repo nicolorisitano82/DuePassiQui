@@ -160,6 +160,11 @@ export type GroupPayload =
   | { t: 'g-c'; gid: string; c: ContentPayload } // contenuto (→ tutti)
   | { t: 'g-ack'; gid: string; mid: string } // contenuto ricevuto (→ autore)
   | { t: 'g-got'; gid: string; mid: string } // file scaricato (→ autore)
+  // Chiamate di gruppo (solo audio): ogni coppia si collega direttamente (maglia completa).
+  | { t: 'gc-in'; gid: string; cid: string; stun: boolean } // sono nella chiamata (o: ricollegati a me, con STUN se true)
+  | { t: 'gc-out'; gid: string; cid: string } // sono uscito dalla chiamata
+  | { t: 'gc-offer'; gid: string; cid: string; sdp: string; stun: boolean } // offerta (da chi ha la chiave minore)
+  | { t: 'gc-ans'; gid: string; cid: string; sdp: string } // risposta
 
 export type CallEndReason = 'hangup' | 'decline' | 'busy' | 'failed' | 'timeout'
 const CALL_END: CallEndReason[] = ['hangup', 'decline', 'busy', 'failed', 'timeout']
@@ -278,6 +283,17 @@ export function decodePayload(content: string): Payload | null {
     case 'g-ack':
     case 'g-got':
       return isHex64(c.gid) && isMid(c.mid) ? { t: c.t, gid: c.gid, mid: c.mid } : null
+    case 'gc-in':
+      if (!isHex64(c.gid) || !isMid(c.cid) || typeof c.stun !== 'boolean') return null
+      return { t: 'gc-in', gid: c.gid, cid: c.cid, stun: c.stun }
+    case 'gc-out':
+      return isHex64(c.gid) && isMid(c.cid) ? { t: 'gc-out', gid: c.gid, cid: c.cid } : null
+    case 'gc-offer':
+      if (!isHex64(c.gid) || !isMid(c.cid) || !isSdp(c.sdp) || typeof c.stun !== 'boolean') return null
+      return { t: 'gc-offer', gid: c.gid, cid: c.cid, sdp: c.sdp, stun: c.stun }
+    case 'gc-ans':
+      if (!isHex64(c.gid) || !isMid(c.cid) || !isSdp(c.sdp)) return null
+      return { t: 'gc-ans', gid: c.gid, cid: c.cid, sdp: c.sdp }
     case 'g-c': {
       if (!isHex64(c.gid) || !c.c || typeof c.c !== 'object') return null
       // Il contenuto ha le stesse regole dei messaggi privati.

@@ -51,6 +51,7 @@ import {
 } from './protocol'
 import { probeRelays, rankRelays } from './relays'
 import { Calls } from './calls'
+import { GroupCalls } from './groupCalls'
 import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from './store'
 import { tr } from '../i18n'
 
@@ -201,7 +202,7 @@ const randomHex = (bytes: number) =>
 let msgCounter = 0
 const localId = () => `l${Date.now()}-${msgCounter++}`
 const uniq = (xs: string[]) => [...new Set(xs)]
-const isGroupPayload = (p: Payload): p is GroupPayload => p.t.startsWith('g-')
+const isGroupPayload = (p: Payload): p is GroupPayload => p.t.startsWith('g-') || p.t.startsWith('gc-')
 
 type Outgoing = {
   pubkey: string
@@ -265,6 +266,18 @@ class Session {
     (to, p) => this.send(to, p),
     () => this.stunServers,
   )
+
+  /** Chiamate di gruppo (solo audio): ogni coppia di partecipanti collegata direttamente. */
+  readonly groupCalls = new GroupCalls({
+    send: (to, p) => this.send(to, p),
+    me: () => this.pk,
+    members: (gid) => {
+      const c = this.state.convs[gid]
+      return c?.group && c.status === 'active' ? this.otherMembers(c) : []
+    },
+    stunList: () => this.stunServers,
+    busy: () => this.calls.busy,
+  })
 
   /** La mia chiave temporanea (per l'avatar nelle animazioni). */
   get me(): string | null {
@@ -544,6 +557,7 @@ class Session {
 
   async deactivate() {
     this.calls.hangup()
+    this.groupCalls.leave()
     const active = Object.values(this.state.convs).filter((c) => c.status === 'active')
     await Promise.race([
       Promise.allSettled([
@@ -836,7 +850,10 @@ class Session {
 
     // Chiamate: solo nelle chat attive. Audio e video poi vanno diretti tra i telefoni.
     if (p.t === 'call' || p.t === 'call-ans' || p.t === 'call-end') {
-      if (conv.status === 'active') this.calls.onPayload(from, p)
+      if (conv.status !== 'active') return
+      // Già in una chiamata di gruppo: occupato.
+      if (p.t === 'call' && this.groupCalls.inCall) return void this.send(from, { t: 'call-end', cid: p.cid, reason: 'busy' })
+      this.calls.onPayload(from, p)
       return
     }
 
@@ -1200,6 +1217,7 @@ class Session {
   block(pubkey: string) {
     if (this.state.convs[pubkey]?.group) return
     void this.closeChat(pubkey)
+    for (const c of Object.values(this.state.convs)) if (c.group) this.groupCalls.peerGone(c.pubkey, pubkey)
     const peers = { ...this.state.peers }
     delete peers[pubkey]
     this.set({ blocked: [...this.state.blocked, pubkey], peers })
@@ -1320,6 +1338,7 @@ class Session {
     const c = this.state.convs[gid]
     if (!c?.group) return
     this.cancelOutbox(gid)
+    this.groupCalls.endGroup(gid)
     if (c.status === 'active') this.toMembers(c, { t: 'g-leave', gid })
     if (c.status === 'incoming') void this.send(c.group.admin, { t: 'g-dec', gid })
     const convs = { ...this.state.convs }
@@ -1346,6 +1365,7 @@ class Session {
 
   /** Un membro uscito non deve più confermare né scaricare nulla. */
   private dropPending(gid: string, pk: string) {
+    this.groupCalls.peerGone(gid, pk)
     for (const [mid, o] of this.gOutbox) if (o.gid === gid && o.pending.delete(pk)) this.gSettle(mid)
     for (const [mid, u] of this.uploads) if (u.pubkey === gid && u.waiting?.delete(pk) && !u.waiting.size) void this.deleteUpload(mid)
   }
@@ -1400,7 +1420,7 @@ class Session {
     switch (p.t) {
       case 'g-inv': {
         if (from !== p.admin || p.members.some((m) => m.pk === this.pk)) return
-        if (c) return // già invitato o già dentro
+        if (c && c.status !== 'closed') return // già invitato o già dentro (dopo un'uscita forzata si può rientrare)
         const pending = Object.values(this.state.convs).filter((x) => x.status === 'incoming').length
         if (pending >= MAX_PENDING_REQUESTS) return
         p.members.forEach((m) => this.noteInbox(m.pk, m.ib))
@@ -1447,6 +1467,7 @@ class Session {
         const inside = p.members.some((m) => m.pk === this.pk)
         if (!inside && c.status === 'active') {
           this.cancelOutbox(p.gid)
+          this.groupCalls.endGroup(p.gid)
           this.updateConv(p.gid, { status: 'closed', group: { ...g, v: p.v, members: p.members, admin: p.admin } })
           this.sys(p.gid, T.youWereRemoved)
           return
@@ -1488,6 +1509,13 @@ class Session {
         }
         return
       }
+      case 'gc-in':
+      case 'gc-out':
+      case 'gc-offer':
+      case 'gc-ans':
+        if (!g || c.status !== 'active' || !isMember || from === this.pk) return
+        this.groupCalls.onPayload(p.gid, from, p)
+        return
       case 'g-c': {
         if (!g || c.status !== 'active' || !isMember || from === this.pk) return
         void this.send(from, { t: 'g-ack', gid: p.gid, mid: p.c.mid })

@@ -42,12 +42,12 @@ type Send = (to: string, p: Payload) => Promise<boolean>
 const randomHex = (bytes: number) =>
   Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
 
-function pickStun(list: string[]): RTCIceServer[] {
+export function pickStun(list: string[]): RTCIceServer[] {
   const shuffled = [...list].sort(() => Math.random() - 0.5)
   return [{ urls: shuffled.slice(0, 2) }]
 }
 
-function gather(pc: RTCPeerConnection, ms: number): Promise<string> {
+export function gather(pc: RTCPeerConnection, ms: number): Promise<string> {
   return new Promise((resolve) => {
     const done = () => resolve(pc.localDescription!.sdp)
     if (pc.iceGatheringState === 'complete') return done()

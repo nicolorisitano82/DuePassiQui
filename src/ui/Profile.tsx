@@ -5,6 +5,7 @@ import { useI18n } from '../i18n'
 import { LangPicker, RadiusPicker, useSession } from './common'
 import { cookiePolicyUrl, openConsentPreferences, privacyPolicyUrl } from '../lib/consent'
 import { useSite } from './site'
+import { setNotifications, setNotifyText, useNotify } from '../lib/notify'
 
 const host = (u: string) => u.replace('wss://', '')
 
@@ -70,6 +71,8 @@ export function ProfileTab() {
         <p className="muted small">{L.distanceHint}</p>
       </section>
 
+      <NotifySettings />
+
       <section className="card">
         <h2>{t.lang.label}</h2>
         <LangPicker />
@@ -130,5 +133,43 @@ export function LegalLinks() {
         {t.legal.prefs}
       </button>
     </nav>
+  )
+}
+
+/** Notifiche locali: attivazione (con permesso del browser) e anteprima del testo. */
+function NotifySettings() {
+  const n = useNotify()
+  const L = useI18n().t.notify
+  return (
+    <section className="card">
+      <h2>{L.title}</h2>
+      {n.permission === 'unsupported' ? (
+        <p className="muted small">{L.unsupported}</p>
+      ) : (
+        <>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={n.on && n.permission === 'granted'}
+              disabled={n.permission === 'denied'}
+              onChange={(e) => void setNotifications(e.target.checked)}
+            />
+            <span>
+              <b>{L.enable}</b>
+              <span className="muted small">{n.permission === 'denied' ? L.denied : L.hint}</span>
+            </span>
+          </label>
+          {n.on && n.permission === 'granted' && (
+            <label className="toggle">
+              <input type="checkbox" checked={n.text} onChange={(e) => setNotifyText(e.target.checked)} />
+              <span>
+                <b>{L.text}</b>
+                <span className="muted small">{L.textHint}</span>
+              </span>
+            </label>
+          )}
+        </>
+      )}
+    </section>
   )
 }

@@ -1,5 +1,10 @@
 # Chiamate di gruppo — progetto
 
+> **Stato:** il punto 1 (solo audio, fino a 8 persone, in maglia) è implementato in
+> `src/lib/groupCalls.ts`. I nomi effettivi dei messaggi sono `gc-in` (sono dentro, oppure
+> "ricollegati a me", con STUN se richiesto), `gc-out`, `gc-offer` e `gc-ans`: l'annuncio e
+> l'entrata sono un unico messaggio. Video e indicatore avanzato restano da fare.
+
 Requisito fisso: **tutto decentralizzato**. Niente server multimediali (SFU, MCU), niente TURN.
 Audio e video vanno da telefono a telefono. Il solo aiuto esterno ammesso, come per le chiamate a
 due, è uno STUN facoltativo, che vede per un istante l'indirizzo IP e mai audio o video.

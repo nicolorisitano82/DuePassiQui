@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { VIEW_TIMERS } from '../lib/config'
 import type { ViewTimer } from '../lib/protocol'
 import type { Tab } from '../App'
@@ -6,6 +6,7 @@ import { session, type Delivery, type Msg } from '../lib/session'
 import { useI18n } from '../i18n'
 import { downloadGif, type Gif } from '../lib/gifs'
 import { GifPicker } from './GifPicker'
+import { useGroupCall } from './GroupCallScreen'
 import { WaitScene } from '../three/WaitScene'
 import { useSite } from './site'
 import {
@@ -37,6 +38,8 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const [gifOpen, setGifOpen] = useState(false)
   const [membersOpen, setMembersOpen] = useState(false)
   const { config } = useSite()
+  const gcall = useGroupCall()
+  useSyncExternalStore(session.groupCalls.subscribe, session.groupCalls.getRev)
   const endRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   useTick(15000)
@@ -54,6 +57,10 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const active = conv.status === 'active'
   const group = conv.group
   const G = t.groups
+  // Chiamata di gruppo: in corso qui (barra "Entra"), oppure sono già in un'altra chiamata.
+  const running = group && active ? session.groupCalls.running(pubkey) : null
+  const myCallHere = gcall?.gid === pubkey && (gcall.phase === 'joined' || gcall.phase === 'joining')
+  const inOtherCall = (!!gcall && !myCallHere && gcall.phase !== 'ringing') || session.calls.busy
   const viewingMsg = viewing
     ? (conv.messages.find((m) => m.id === viewing && m.kind === 'media') as MediaMsg | undefined)
     : undefined
@@ -131,6 +138,17 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
                   : L.inactive}
           </div>
         </div>
+        {group && active && config.calls.enabled && (
+          <button
+            className="icon accent"
+            onClick={() => void session.groupCalls.join(pubkey)}
+            disabled={inOtherCall}
+            aria-label={t.gcall.start}
+            title={inOtherCall ? t.gcall.busy : t.gcall.start}
+          >
+            <IconPhone size={21} />
+          </button>
+        )}
         {group && (
           <button className="icon accent" onClick={() => setMembersOpen(true)} aria-label={G.membersTitle} title={G.membersTitle}>
             <IconGroup size={23} />
@@ -171,6 +189,22 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       </header>
 
       {!wide && <Switcher current={pubkey} openChat={openChat} goTab={goTab} />}
+
+      {group && running && config.calls.enabled && (
+        <div className="gcall-bar">
+          <span className="live talk" />
+          <span className="grow">{t.gcall.running(running.present.length + (myCallHere ? 1 : 0))}</span>
+          {myCallHere ? (
+            <button className="chip" onClick={() => session.groupCalls.setMinimized(false)}>
+              {t.gcall.back}
+            </button>
+          ) : (
+            <button className="chip answer" disabled={inOtherCall} onClick={() => void session.groupCalls.join(pubkey)}>
+              <IconPhone size={15} /> {t.gcall.join}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="chat-body">
         {group ? (

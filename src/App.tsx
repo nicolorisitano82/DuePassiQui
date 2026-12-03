@@ -5,10 +5,12 @@ import { ChatsTab, PeersTab } from './ui/Nearby'
 import { ProfileTab } from './ui/Profile'
 import { AdBanner, BottomDock } from './ui/site'
 import { CallScreen } from './ui/CallScreen'
+import { GroupCallScreen } from './ui/GroupCallScreen'
 import { IconChat, IconNearby, IconPerson, Logo } from './ui/icons'
 import { Setup } from './ui/Setup'
 import { Badge, ConvBadge, convPreview, lastMessage, memberNick, pendingElsewhere, useSession, useWide } from './ui/common'
 import { tr, useI18n } from './i18n'
+import { OPEN_EVENT, openFromUrl } from './lib/notify'
 
 type Toast = { id: number; pubkey: string; nick: string; text: string }
 export type Tab = 'peers' | 'chats' | 'profile'
@@ -37,6 +39,21 @@ export default function App() {
       void lock?.release()
     }
   }, [on])
+
+  // Tocco su una notifica: apre quella chat (appena esiste, anche dopo la ripresa della sessione).
+  const [pendingOpen, setPendingOpen] = useState<string | null>(() => openFromUrl())
+  useEffect(() => {
+    const onOpen = (e: Event) => setPendingOpen((e as CustomEvent<string>).detail)
+    window.addEventListener(OPEN_EVENT, onOpen)
+    return () => window.removeEventListener(OPEN_EVENT, onOpen)
+  }, [])
+  useEffect(() => {
+    if (!pendingOpen || !st.convs[pendingOpen]) return
+    const c = st.convs[pendingOpen]
+    if (c.status === 'incoming') setTab('chats')
+    else setChat(pendingOpen)
+    setPendingOpen(null)
+  }, [pendingOpen, st.convs])
 
   // Browser riaperto con una sessione salvata: si riprende da soli, chat comprese.
   useEffect(() => {
@@ -72,6 +89,7 @@ export default function App() {
     <>
       <Toasts toasts={toasts.list} onOpen={(pk) => (toasts.dismissFor(pk), setChat(pk))} />
       <CallScreen />
+      <GroupCallScreen />
     </>
   )
 

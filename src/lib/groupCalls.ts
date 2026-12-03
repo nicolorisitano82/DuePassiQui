@@ -1,0 +1,464 @@
+import { CALL_CONNECT_MS, CALL_GATHER_MS, CALL_GATHER_STUN_MS, CALL_RING_MS } from './config'
+import { gather, pickStun } from './calls'
+import type { Payload } from './protocol'
+
+/**
+ * Chiamate di gruppo, solo audio, senza alcun server multimediale.
+ *
+ * Maglia completa: ogni partecipante ha un collegamento WebRTC diretto con ciascuno degli altri
+ * (con 4 persone, 3 collegamenti a testa). Audio cifrato punto a punto (DTLS-SRTP).
+ *
+ *  - Chi è in chiamata lo annuncia a tutti i membri (`gc-in`). Chi riceve l'annuncio mentre è
+ *    già in chiamata risponde con il proprio `gc-in` (una volta sola): così chi entra scopre
+ *    tutti i presenti senza uno stato centrale.
+ *  - Per ogni coppia offre chi ha la chiave minore: entrambi lo calcolano allo stesso modo,
+ *    niente offerte incrociate.
+ *  - Come nelle chiamate a due: prima collegamento diretto senza server ICE; per una coppia che
+ *    non si collega si può riprovare con STUN (vede solo gli IP); mai TURN.
+ *  - Offerta e risposta (SDP completi) viaggiano nella chat di gruppo cifrata (NIP-17).
+ */
+
+export type LinkState = 'connecting' | 'connected' | 'failed'
+
+export type Link = {
+  state: LinkState
+  stun: boolean
+  stream?: MediaStream
+}
+
+export type GroupCallState = {
+  gid: string
+  cid: string
+  /** ringing: qualcuno ha avviato la chiamata e non sei ancora entrato. */
+  phase: 'ringing' | 'joining' | 'joined' | 'failed'
+  startedBy: string
+  /** Altri partecipanti noti (chi ha annunciato di essere dentro). */
+  present: string[]
+  links: Record<string, Link>
+  speaking: string[]
+  local?: MediaStream
+  muted: boolean
+  minimized: boolean
+  error?: 'media'
+  joinedAt?: number
+}
+
+/** Chiamata in corso in un gruppo in cui non sei (per la barra "Entra"). */
+type Known = { cid: string; present: Set<string>; at: number; startedBy: string }
+
+type Send = (to: string, p: Payload) => Promise<boolean>
+
+export type GroupCallsDeps = {
+  send: Send
+  me: () => string | null
+  /** Altri membri del gruppo (esclusi quelli bloccati); vuoto se il gruppo non c'è. */
+  members: (gid: string) => string[]
+  stunList: () => string[]
+  /** Una chiamata a due è in corso: non si entra in una di gruppo. */
+  busy: () => boolean
+}
+
+const randomHex = (bytes: number) =>
+  Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
+
+/** Chi è presente ripete l'annuncio a chi non è entrato, così la barra "Entra" resta aggiornata. */
+const REANNOUNCE_MS = 60_000
+/** Senza annunci per questo tempo, una chiamata di cui non fai parte si considera finita. */
+const KNOWN_TTL_MS = 150_000
+
+export class GroupCalls {
+  private state: GroupCallState | null = null
+  private listeners = new Set<() => void>()
+  private known = new Map<string, Known>()
+  private pcs = new Map<string, RTCPeerConnection>()
+  private timers = new Map<string, ReturnType<typeof setTimeout>>()
+  private ringTimer: ReturnType<typeof setTimeout> | undefined
+  private announceTimer: ReturnType<typeof setInterval> | undefined
+  private meter: { ctx: AudioContext; nodes: Map<string, AnalyserNode>; timer: ReturnType<typeof setInterval> } | null = null
+  private d: GroupCallsDeps
+
+  constructor(deps: GroupCallsDeps) {
+    this.d = deps
+  }
+
+  // --- store per React ---
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+  getState = () => this.state
+  /** Cambia a ogni aggiornamento, anche delle chiamate a cui non partecipi (barra "Entra"). */
+  private rev = 0
+  getRev = () => this.rev
+  private emit() {
+    this.rev++
+    this.listeners.forEach((f) => f())
+  }
+  private set(patch: Partial<GroupCallState> | null) {
+    this.state = patch === null ? null : ({ ...(this.state as GroupCallState), ...patch } as GroupCallState)
+    this.emit()
+  }
+
+  /** Sei dentro (o stai entrando in) una chiamata di gruppo. */
+  get inCall() {
+    return this.state?.phase === 'joined' || this.state?.phase === 'joining'
+  }
+
+  /** Chiamata in corso in un gruppo: chi c'è (per la barra nella chat). */
+  running(gid: string): { cid: string; present: string[] } | null {
+    if (this.state?.gid === gid && this.inCall) return { cid: this.state.cid, present: this.state.present }
+    const k = this.known.get(gid)
+    if (!k || !k.present.size || Date.now() - k.at > KNOWN_TTL_MS) return null
+    return { cid: k.cid, present: [...k.present] }
+  }
+
+  // --- azioni ---
+
+  /** Avvia una chiamata nel gruppo, o entra in quella in corso. */
+  async join(gid: string) {
+    if (this.inCall || this.d.busy()) return
+    const known = this.running(gid)
+    const cid = known?.cid ?? randomHex(8)
+    const present = known?.present ?? []
+    const startedBy = this.known.get(gid)?.startedBy ?? this.d.me() ?? ''
+    clearTimeout(this.ringTimer)
+    this.state = null
+    this.set({ gid, cid, phase: 'joining', startedBy, present, links: {}, speaking: [], muted: false, minimized: false })
+    let local: MediaStream
+    try {
+      local = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      })
+    } catch {
+      this.set({ phase: 'failed', error: 'media' })
+      return
+    }
+    if (this.getState()?.cid !== cid) return local.getTracks().forEach((t) => t.stop())
+    this.set({ phase: 'joined', local, joinedAt: Date.now() })
+    this.known.delete(gid)
+    this.startMeter()
+    this.meterAdd(this.d.me() ?? 'me', local)
+    // Annuncio a tutti i membri; con chi è già dentro si collega subito chi ha la chiave minore.
+    for (const pk of this.d.members(gid)) void this.d.send(pk, { t: 'gc-in', gid, cid, stun: false })
+    // Compresi quelli annunciati mentre si attivava il microfono.
+    for (const pk of this.getState()?.present ?? []) if (this.iOffer(pk)) void this.offer(pk, false)
+    this.announceTimer = setInterval(() => this.reannounce(), REANNOUNCE_MS)
+  }
+
+  /** Esco dalla chiamata (gli altri restano collegati tra loro). */
+  leave() {
+    const st = this.state
+    if (!st) return
+    if (st.phase === 'joined' || st.phase === 'joining') {
+      for (const pk of this.d.members(st.gid)) void this.d.send(pk, { t: 'gc-out', gid: st.gid, cid: st.cid })
+      // Gli altri restano: la chiamata continua a esistere per la barra "Entra".
+      if (st.present.length) this.known.set(st.gid, { cid: st.cid, present: new Set(st.present), at: Date.now(), startedBy: st.startedBy })
+    }
+    this.teardown()
+    this.set(null)
+  }
+
+  /** Ignoro lo squillo: la chiamata resta raggiungibile dalla chat del gruppo. */
+  dismiss() {
+    if (this.state?.phase === 'ringing' || this.state?.phase === 'failed') {
+      clearTimeout(this.ringTimer)
+      this.set(null)
+    }
+  }
+
+  toggleMute() {
+    const st = this.state
+    if (!st?.local) return
+    const muted = !st.muted
+    st.local.getAudioTracks().forEach((t) => (t.enabled = !muted))
+    this.set({ muted })
+  }
+
+  setMinimized(minimized: boolean) {
+    if (this.state) this.set({ minimized })
+  }
+
+  /** Coppie non collegate: nuovo tentativo con STUN (chi offre rifà l'offerta, l'altro lo chiede). */
+  retryWithStun() {
+    const st = this.state
+    if (!st || st.phase !== 'joined') return
+    for (const [pk, l] of Object.entries(st.links)) {
+      if (l.state !== 'failed') continue
+      if (this.iOffer(pk)) void this.offer(pk, true)
+      else {
+        this.setLink(pk, { state: 'connecting', stun: true })
+        this.armTimeout(pk)
+        void this.d.send(pk, { t: 'gc-in', gid: st.gid, cid: st.cid, stun: true })
+      }
+    }
+  }
+
+  /** Un membro è uscito dal gruppo (o è stato tolto, o bloccato): fuori anche dalla chiamata. */
+  peerGone(gid: string, pk: string) {
+    this.known.get(gid)?.present.delete(pk)
+    if (this.state?.gid === gid) this.dropPeer(pk)
+  }
+
+  /** Io esco dal gruppo o mi disattivo: fuori dalla chiamata. */
+  endGroup(gid: string) {
+    this.known.delete(gid)
+    if (this.state?.gid === gid) this.leave()
+  }
+
+  // --- coppie ---
+
+  private iOffer(pk: string) {
+    const me = this.d.me()
+    return !!me && me < pk
+  }
+
+  private setLink(pk: string, patch: Partial<Link>) {
+    const st = this.state
+    if (!st) return
+    const prev = st.links[pk] ?? { state: 'connecting', stun: false }
+    this.set({ links: { ...st.links, [pk]: { ...prev, ...patch } } })
+  }
+
+  private addPresent(pk: string): boolean {
+    const st = this.state
+    if (!st || st.present.includes(pk)) return false
+    this.set({ present: [...st.present, pk] })
+    return true
+  }
+
+  private dropPeer(pk: string) {
+    const st = this.state
+    if (!st) return
+    this.closePc(pk)
+    const links = { ...st.links }
+    delete links[pk]
+    this.set({ present: st.present.filter((x) => x !== pk), links, speaking: st.speaking.filter((x) => x !== pk) })
+  }
+
+  private closePc(pk: string) {
+    clearTimeout(this.timers.get(pk))
+    this.timers.delete(pk)
+    this.pcs.get(pk)?.close()
+    this.pcs.delete(pk)
+    this.meterRemove(pk)
+  }
+
+  private armTimeout(pk: string) {
+    clearTimeout(this.timers.get(pk))
+    this.timers.set(
+      pk,
+      setTimeout(() => {
+        if (this.state?.links[pk]?.state === 'connecting') {
+          this.pcs.get(pk)?.close()
+          this.pcs.delete(pk)
+          this.setLink(pk, { state: 'failed', stream: undefined })
+        }
+      }, CALL_CONNECT_MS),
+    )
+  }
+
+  private createPc(pk: string, stun: boolean) {
+    this.closePc(pk)
+    const st = this.state!
+    const pc = new RTCPeerConnection({ iceServers: stun ? pickStun(this.d.stunList()) : [] })
+    st.local?.getTracks().forEach((t) => pc.addTrack(t, st.local!))
+    pc.ontrack = (e) => {
+      const stream = e.streams[0] ?? new MediaStream([e.track])
+      this.setLink(pk, { stream })
+      this.meterAdd(pk, stream)
+    }
+    pc.onconnectionstatechange = () => {
+      if (this.pcs.get(pk) !== pc) return
+      const s = pc.connectionState
+      if (s === 'connected') {
+        clearTimeout(this.timers.get(pk))
+        this.setLink(pk, { state: 'connected' })
+      } else if (s === 'failed') {
+        this.setLink(pk, { state: 'failed', stream: undefined })
+        this.meterRemove(pk)
+      } else if (s === 'disconnected') {
+        clearTimeout(this.timers.get(pk))
+        this.timers.set(
+          pk,
+          setTimeout(() => pc.connectionState !== 'connected' && this.dropPeer(pk), 8_000),
+        )
+      }
+    }
+    this.pcs.set(pk, pc)
+    this.setLink(pk, { state: 'connecting', stun, stream: undefined })
+    this.armTimeout(pk)
+    return pc
+  }
+
+  private async offer(pk: string, stun: boolean) {
+    const st = this.state
+    if (!st || st.phase !== 'joined') return
+    const { gid, cid } = st
+    const pc = this.createPc(pk, stun)
+    await pc.setLocalDescription(await pc.createOffer())
+    const sdp = await gather(pc, stun ? CALL_GATHER_STUN_MS : CALL_GATHER_MS)
+    if (this.pcs.get(pk) !== pc || this.state?.cid !== cid) return
+    if (!(await this.d.send(pk, { t: 'gc-offer', gid, cid, sdp, stun }))) this.setLink(pk, { state: 'failed' })
+  }
+
+  private async answer(pk: string, sdp: string, stun: boolean) {
+    const st = this.state
+    if (!st || st.phase !== 'joined') return
+    const { gid, cid } = st
+    const pc = this.createPc(pk, stun)
+    try {
+      await pc.setRemoteDescription({ type: 'offer', sdp })
+      await pc.setLocalDescription(await pc.createAnswer())
+    } catch {
+      return this.setLink(pk, { state: 'failed' })
+    }
+    const ans = await gather(pc, stun ? CALL_GATHER_STUN_MS : CALL_GATHER_MS)
+    if (this.pcs.get(pk) !== pc || this.state?.cid !== cid) return
+    if (!(await this.d.send(pk, { t: 'gc-ans', gid, cid, sdp: ans }))) this.setLink(pk, { state: 'failed' })
+  }
+
+  private reannounce() {
+    const st = this.state
+    if (!st || st.phase !== 'joined') return
+    const inside = new Set(st.present)
+    for (const pk of this.d.members(st.gid)) {
+      if (!inside.has(pk)) void this.d.send(pk, { t: 'gc-in', gid: st.gid, cid: st.cid, stun: false })
+    }
+  }
+
+  private teardown() {
+    clearTimeout(this.ringTimer)
+    clearInterval(this.announceTimer)
+    for (const pk of [...this.pcs.keys()]) this.closePc(pk)
+    this.state?.local?.getTracks().forEach((t) => t.stop())
+    this.stopMeter()
+  }
+
+  // --- chi sta parlando (analisi locale del volume, niente server) ---
+
+  private startMeter() {
+    if (this.meter) return
+    try {
+      const ctx = new AudioContext()
+      const nodes = new Map<string, AnalyserNode>()
+      const buf = new Uint8Array(512)
+      const timer = setInterval(() => {
+        const st = this.state
+        if (!st) return
+        const me = this.d.me()
+        const speaking: string[] = []
+        for (const [pk, a] of nodes) {
+          if (pk === me && st.muted) continue
+          a.getByteTimeDomainData(buf)
+          let sum = 0
+          for (const v of buf) sum += (v - 128) * (v - 128)
+          if (Math.sqrt(sum / buf.length) > 6) speaking.push(pk)
+        }
+        if (speaking.join() !== st.speaking.join()) this.set({ speaking })
+      }, 250)
+      this.meter = { ctx, nodes, timer }
+    } catch {
+      /* AudioContext non disponibile: niente indicatore */
+    }
+  }
+
+  private meterAdd(pk: string, stream: MediaStream) {
+    const m = this.meter
+    if (!m || !stream.getAudioTracks().length) return
+    this.meterRemove(pk)
+    try {
+      const a = m.ctx.createAnalyser()
+      a.fftSize = 512
+      m.ctx.createMediaStreamSource(stream).connect(a) // solo analisi: l'audio si ascolta dagli elementi <audio>
+      m.nodes.set(pk, a)
+      void m.ctx.resume().catch(() => {})
+    } catch {
+      /* ignora */
+    }
+  }
+
+  private meterRemove(pk: string) {
+    const a = this.meter?.nodes.get(pk)
+    if (!a) return
+    a.disconnect()
+    this.meter!.nodes.delete(pk)
+  }
+
+  private stopMeter() {
+    if (!this.meter) return
+    clearInterval(this.meter.timer)
+    void this.meter.ctx.close().catch(() => {})
+    this.meter = null
+  }
+
+  // --- messaggi in arrivo (solo da membri del gruppo, nelle chat di gruppo attive) ---
+
+  onPayload(gid: string, from: string, p: Extract<Payload, { t: 'gc-in' | 'gc-out' | 'gc-offer' | 'gc-ans' }>) {
+    const st = this.state
+    const mine = st && st.gid === gid && st.cid === p.cid && st.phase === 'joined'
+
+    if (p.t === 'gc-in') {
+      if (mine) {
+        const isNew = this.addPresent(from)
+        // Chi arriva non sa che ci sono: glielo dico (una volta sola, niente rimbalzi).
+        if (isNew) void this.d.send(from, { t: 'gc-in', gid, cid: p.cid, stun: false })
+        const link = st.links[from]
+        // Nuova coppia, o richiesta di ricollegarsi (es. con STUN): offre chi ha la chiave minore.
+        if (this.iOffer(from) && (isNew || !link || link.state === 'failed' || p.stun)) void this.offer(from, p.stun || !!link?.stun)
+        return
+      }
+      if (st?.gid === gid && st.phase === 'joining') {
+        this.addPresent(from)
+        return
+      }
+      // Chiamata a cui non partecipo: la tengo a mente per la barra "Entra".
+      const k = this.known.get(gid)
+      if (k && k.cid === p.cid) {
+        k.present.add(from)
+        k.at = Date.now()
+        this.emit()
+        return
+      }
+      this.known.set(gid, { cid: p.cid, present: new Set([from]), at: Date.now(), startedBy: from })
+      // Nuova chiamata: squilla (se non sono già impegnato).
+      if (!this.state && !this.d.busy()) {
+        this.set({ gid, cid: p.cid, phase: 'ringing', startedBy: from, present: [from], links: {}, speaking: [], muted: false, minimized: false })
+        try {
+          navigator.vibrate?.([300, 200, 300])
+        } catch {
+          /* non supportato */
+        }
+        clearTimeout(this.ringTimer)
+        this.ringTimer = setTimeout(() => this.state?.phase === 'ringing' && this.set(null), CALL_RING_MS)
+      } else this.emit()
+      return
+    }
+
+    if (p.t === 'gc-out') {
+      const k = this.known.get(gid)
+      if (k?.cid === p.cid) {
+        k.present.delete(from)
+        if (!k.present.size) this.known.delete(gid)
+      }
+      if (st?.gid === gid && st.cid === p.cid) {
+        this.dropPeer(from)
+        if (st.phase === 'ringing' && !this.state?.present.length) this.set(null) // chiamata finita prima di rispondere
+      } else this.emit()
+      return
+    }
+
+    if (!mine) return
+    if (p.t === 'gc-offer') {
+      if (this.iOffer(from)) return // offre chi ha la chiave minore: offerta fuori regola
+      this.addPresent(from)
+      void this.answer(from, p.sdp, p.stun)
+      return
+    }
+    if (p.t === 'gc-ans') {
+      const pc = this.pcs.get(from)
+      if (!pc || pc.signalingState !== 'have-local-offer') return
+      pc.setRemoteDescription({ type: 'answer', sdp: p.sdp }).catch(() => this.setLink(from, { state: 'failed' }))
+    }
+  }
+}
