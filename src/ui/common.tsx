@@ -157,7 +157,10 @@ export function ago(ts: number) {
   const s = Math.max(0, Math.round((Date.now() - ts) / 1000))
   if (s < 10) return c.now
   if (s < 60) return c.secAgo(s)
-  return c.minAgo(Math.round(s / 60))
+  if (s < 3600) return c.minAgo(Math.round(s / 60))
+  if (s < 20 * 3600) return c.hAgo(Math.round(s / 3600))
+  if (s < 48 * 3600) return c.yesterday
+  return new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' })
 }
 
 /** Scelta della lingua: automatica (dal browser), italiano, inglese. */

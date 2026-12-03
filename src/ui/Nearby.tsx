@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { TrustBadges } from './Trust'
+import { RouletteCard, Spots } from './Fun'
 import { useTrust } from '../lib/identity'
 import { session, type Conv } from '../lib/session'
 import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME } from '../lib/config'
-import { IconGroup } from './icons'
+import { IconChevron, IconGroup, IconSparkle } from './icons'
 import { AVAILABILITY, type AvailabilityKind, type Presence } from '../lib/protocol'
 import { ReportSheet, ReportWarn } from './Report'
 import { Board, ZoneGroups } from './Zone'
@@ -54,6 +55,7 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
         </section>
       )}
       <Availability />
+      <RouletteCard />
       <ZoneGroups openChat={openChat} />
       <section>
         <h2 className="section-title">
@@ -82,6 +84,7 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
           peers.map((p) => <PeerCard key={p.pubkey} peer={p} onSent={() => openChat(p.pubkey)} />)
         )}
       </section>
+      <Spots />
       <Board openChat={openChat} />
     </div>
   )
@@ -145,7 +148,7 @@ export function ChatsTab({ openChat, selected }: ListProps) {
       <section>
         <h2 className="section-title">
           {L.chats} <span className="count">{L.active(others.filter((c) => c.status === 'active').length)}</span>
-          <button className="chip push new-group" onClick={() => setCreating(true)}>
+          <button className="head-action" onClick={() => setCreating(true)}>
             <IconGroup size={16} /> {G.newGroup}
           </button>
         </h2>
@@ -390,27 +393,31 @@ function Availability() {
   const av = st.available && st.available.until > Date.now() ? st.available : null
   if (av && !open) {
     return (
-      <section className="card av-card on">
-        <div className="row">
-          <div className="grow">
-            <div className="field-label">{A.title}</div>
-            <b>{A.kinds[av.k]}</b> <span className="muted small">· {A.left(Math.max(1, Math.round((av.until - Date.now()) / 60_000)))}</span>
-          </div>
-          <button className="chip" onClick={() => setOpen(true)}>
-            {t.common.edit}
-          </button>
-          <button className="chip" onClick={() => session.setAvailable(null)}>
-            {A.stop}
-          </button>
-        </div>
+      <section className="card action-row on">
+        <span className="action-icon sparkle" aria-hidden>
+          <IconSparkle size={20} />
+        </span>
+        <button className="action-text" onClick={() => setOpen(true)} aria-label={t.common.edit}>
+          <b>{A.kinds[av.k]}</b>
+          <span>{A.left(Math.max(1, Math.round((av.until - Date.now()) / 60_000)))}</span>
+        </button>
+        <button className="pill-btn" onClick={() => session.setAvailable(null)}>
+          {A.stop}
+        </button>
       </section>
     )
   }
   if (!open) {
     return (
-      <button className="card av-card clickable" onClick={() => setOpen(true)}>
-        <span className="field-label">{A.title}</span>
-        <span className="muted small">{A.choose}</span>
+      <button className="card action-row clickable" onClick={() => setOpen(true)}>
+        <span className="action-icon sparkle" aria-hidden>
+          <IconSparkle size={20} />
+        </span>
+        <span className="action-text">
+          <b>{A.title}</b>
+          <span>{A.choose}</span>
+        </span>
+        <IconChevron size={18} className="action-chevron" />
       </button>
     )
   }

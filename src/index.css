@@ -829,3 +829,231 @@ section > .card + .card { margin-top: 12px; }
 .trust-me .link.danger { color: var(--danger, #ff3b30); }
 .trust-hidden { margin: -4px 2px 10px; }
 .trust-me + .muted.small { margin-top: 10px; }
+
+/* Tracce nei luoghi */
+.spots .section-title svg { color: var(--accent); margin-right: -2px; }
+.spots-hint { margin: -6px 2px 10px; }
+.spots-empty { margin: 0 2px 14px; }
+.spot-compose textarea { margin-bottom: 10px; }
+.spot-compose .timer-row { margin-bottom: 10px; }
+.spot { position: relative; padding: 14px 16px 10px; border-left: 3px solid var(--accent); }
+.spot-text { font-size: 16px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.spot-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 6px; }
+.spot-found { margin: 4px 2px 18px; }
+.spot-collection { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 12px 14px; border-radius: var(--r-md); background: var(--surface-2); }
+.spot-collection p { margin: 0; overflow-wrap: anywhere; }
+
+/* Roulette */
+.roulette-card .row { align-items: center; gap: 12px; }
+.roulette-card .field-label { padding: 0; }
+.roulette-card p { margin-top: 2px; }
+.roulette-dice { font-size: 30px; line-height: 1; width: 40px; text-align: center; flex-shrink: 0; }
+.roulette-dice .spin { display: inline-block; animation: dice 1.2s var(--ease) infinite; }
+@keyframes dice { 0% { transform: rotate(0) scale(1); } 50% { transform: rotate(180deg) scale(1.15); } 100% { transform: rotate(360deg) scale(1); } }
+.roulette-card.on { box-shadow: var(--shadow-1), 0 0 0 2px var(--accent); }
+.roulette-bar {
+  position: relative; display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 8px 12px;
+  border-radius: 14px; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 14px;
+  font-variant-numeric: tabular-nums; overflow: hidden;
+}
+.roulette-bar .roulette-progress { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--accent); transition: width 1s linear; }
+.roulette-bar.soon { background: rgba(255, 159, 10, 0.18); color: #b25000; }
+.roulette-bar.soon .roulette-progress { background: #ff9f0a; }
+.roulette-bar.decide { color: var(--text); background: var(--surface-2); font-weight: 500; }
+@media (prefers-color-scheme: dark) { .roulette-bar.soon { color: #ffb340; } }
+
+/* Faro */
+.beacon {
+  position: fixed; inset: 0; z-index: 80; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+  color: #fff; text-align: center; padding: 24px; transition: background 0.3s ease; cursor: pointer;
+}
+.beacon-sig {
+  width: min(56vw, 260px); aspect-ratio: 1; border-radius: 32%; display: grid; place-items: center;
+  box-shadow: 0 0 0 10px rgba(255, 255, 255, 0.9), 0 30px 80px rgba(0, 0, 0, 0.35);
+}
+.beacon-sig span { font-size: min(30vw, 140px); line-height: 1; color: #fff; text-shadow: 0 4px 24px rgba(0, 0, 0, 0.35); }
+.beacon-text { font-size: 20px; font-weight: 700; text-shadow: 0 2px 12px rgba(0, 0, 0, 0.4); max-width: 320px; }
+.beacon-small { font-size: 13px; opacity: 0.85; text-shadow: 0 1px 8px rgba(0, 0, 0, 0.4); }
+.beacon-close { margin-top: 10px; padding: 12px 22px; border-radius: 999px; background: rgba(0, 0, 0, 0.35); color: #fff; font-weight: 600; }
+.beacon-banner {
+  display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 8px 12px; border-radius: 14px;
+  background: linear-gradient(90deg, rgba(10, 132, 255, 0.16), rgba(191, 90, 242, 0.16)); font-weight: 600; font-size: 14px;
+}
+
+/* ==========================================================================
+   Livello di armonia (ultimo, quindi prevale)
+   Riferimenti: Apple HIG (scala tipografica, 44 pt di tocco, liste raggruppate),
+   Liquid Glass (barre e controlli in vetro che galleggiano sul contenuto, riflesso sul bordo),
+   Raskin (coerenza: un'azione ha sempre lo stesso aspetto; poche parole), Ive (togliere).
+   ========================================================================== */
+
+:root {
+  /* Scala tipografica (pt Apple): titolo sezione 20, titolo riga 16-17, corpo 15-16, nota 13, didascalia 12 */
+  --fs-title: 20px;
+  --fs-head: 16px;
+  --fs-body: 15px;
+  --fs-note: 13px;
+  --fs-cap: 12px;
+  /* Vetro */
+  --glass-tab: rgba(252, 252, 254, 0.68);
+  --glass-edge: rgba(255, 255, 255, 0.7);
+  --glass-shadow: 0 12px 34px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --r-card: 22px;
+  --r-control: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --glass-tab: rgba(30, 30, 32, 0.62);
+    --glass-edge: rgba(255, 255, 255, 0.14);
+    --glass-shadow: 0 14px 40px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  }
+}
+
+/* ---------- Ritmo verticale e schede ---------- */
+.page { gap: 12px; padding-left: 16px; padding-right: 16px; }
+.page > section:not(.card) { display: flex; flex-direction: column; }
+.card { border-radius: var(--r-card); padding: 18px; }
+.card h2 { font-size: var(--fs-title); letter-spacing: -0.02em; margin-bottom: 4px; }
+.card > p.muted.small, .card > .muted.small { line-height: 1.45; }
+section > .card + .card { margin-top: 10px; }
+
+/* Intestazioni di sezione: titolo vero, non etichetta grigia in maiuscolo */
+.section-title {
+  font-size: var(--fs-title); font-weight: 700; letter-spacing: -0.02em; text-transform: none;
+  color: var(--text); margin: 14px 4px 8px; align-items: center; gap: 8px; min-height: 30px;
+}
+.section-title .count { font-size: var(--fs-body); font-weight: 500; color: var(--text-3); letter-spacing: 0; }
+.section-title svg { color: var(--accent); }
+.section-hint, .spots-hint { margin: -2px 4px 10px; font-size: var(--fs-note); color: var(--text-2); }
+
+/* Un'unica forma per le azioni nelle intestazioni */
+.head-action, .section-title .chip.push, .section-title .new-group {
+  margin-left: auto; flex: 0 0 auto; height: 30px; padding: 0 13px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 14px; font-weight: 600; letter-spacing: -0.01em; color: var(--accent); background: var(--accent-soft);
+  box-shadow: none; transition: transform 0.15s var(--ease), background 0.2s;
+}
+.head-action:active { transform: scale(0.95); }
+
+/* ---------- Pulsanti: pieno, tinto, semplice ---------- */
+.primary { min-height: 44px; padding: 0 22px; font-size: 16px; }
+.primary.small { min-height: 34px; padding: 0 15px; font-size: 14px; }
+.primary.big { min-height: 52px; }
+.ghost { min-height: 44px; padding: 0 16px; font-size: 16px; }
+.ghost.small, button.small.ghost { min-height: 34px; padding: 0 12px; font-size: 14px; }
+.pill-btn {
+  flex: 0 0 auto; height: 34px; padding: 0 15px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  font-size: 14px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); background: var(--surface-2);
+  transition: transform 0.15s var(--ease), background 0.2s;
+}
+.pill-btn:active { transform: scale(0.95); }
+.pill-btn.tinted { color: var(--accent); background: var(--accent-soft); }
+.actions { gap: 6px; margin-top: 14px; }
+.link { font-size: 14px; }
+
+/* Controlli a segmenti: stessa altezza ovunque */
+.radius, .timer-row { border-radius: var(--r-control); padding: 3px; }
+.chip { min-height: 34px; border-radius: 9px; font-size: 14px; }
+
+/* ---------- Righe d'azione (Disponibile per, Sorprendimi) ---------- */
+.action-row {
+  display: flex; align-items: center; gap: 14px; padding: 14px 14px 14px 16px; min-height: 68px;
+}
+.action-row.on { box-shadow: var(--shadow-1), 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent); }
+.action-icon {
+  flex: 0 0 auto; width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+.action-icon.sparkle { background: linear-gradient(145deg, #ffb340, #ff6b4f); }
+.action-icon.dice { background: linear-gradient(145deg, #7d7aff, #bf5af2); }
+.action-icon.spin svg { animation: dice 1.4s var(--ease) infinite; }
+.action-text {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 0;
+}
+.action-text b { font-size: var(--fs-head); font-weight: 600; letter-spacing: -0.015em; color: var(--text); }
+.action-text > span { font-size: 14px; color: var(--text-2); line-height: 1.35; }
+.action-chevron { color: var(--text-3); flex: 0 0 auto; }
+
+/* ---------- Liste raggruppate (come le liste iOS) ---------- */
+.card.person.clickable { padding: 14px 16px; }
+.card.person.clickable:has(+ .card.person.clickable) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.card.person.clickable + .card.person.clickable {
+  margin-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; position: relative;
+}
+.card.person.clickable + .card.person.clickable::before {
+  content: ''; position: absolute; top: 0; left: 76px; right: 0; height: 0.5px; background: var(--hair-strong);
+}
+.card.person.clickable.selected + .card.person.clickable::before, .card.person.clickable + .card.person.clickable.selected::before { display: none; }
+@media (prefers-color-scheme: light) { .card.person.clickable { box-shadow: none; } }
+.who { font-size: 17px; }
+.desc { font-size: var(--fs-body); }
+.preview { font-size: 14px; color: var(--text-2); }
+.tags { gap: 5px; margin-top: 8px; }
+.tag { font-size: var(--fs-cap); padding: 3px 9px; }
+
+/* ---------- Stati vuoti più quieti ---------- */
+.empty { padding: 26px 16px 10px; }
+.empty > p:first-of-type { font-size: var(--fs-head); }
+.empty .pulse { margin: 10px auto 26px; width: 12px; height: 12px; }
+.empty p.muted.small { max-width: 300px; margin-left: auto; margin-right: auto; }
+
+/* ---------- Tracce: stessa scheda delle altre, con il segno della citazione ---------- */
+.spot { border-left: 0; padding: 16px 18px 12px; }
+.spot-text { font-size: var(--fs-head); }
+.spot-text::before { content: '“'; color: var(--accent); font-weight: 700; margin-right: 2px; }
+.spot-text::after { content: '”'; color: var(--accent); font-weight: 700; margin-left: 2px; }
+.spots-empty { margin: 0 4px 6px; }
+
+/* ---------- Vetro: intestazione, menu, fogli ---------- */
+.top {
+  background: var(--glass-tab);
+  backdrop-filter: saturate(190%) blur(24px); -webkit-backdrop-filter: saturate(190%) blur(24px);
+  border-bottom: 0.5px solid var(--hair); box-shadow: inset 0 -0.5px 0 var(--glass-edge);
+}
+.brand { font-size: 17px; }
+.pill { font-size: var(--fs-cap); padding: 5px 11px 5px 9px; background: color-mix(in srgb, var(--surface-2) 80%, transparent); }
+.menu, .sheet, .toast {
+  box-shadow: var(--shadow-2), inset 0 1px 0 var(--glass-edge);
+  backdrop-filter: saturate(190%) blur(28px); -webkit-backdrop-filter: saturate(190%) blur(28px);
+}
+.menu { border-radius: 18px; }
+
+/* ---------- Barra delle sezioni: capsula di vetro che galleggia ---------- */
+.bottom-dock {
+  background: transparent; border-top: 0; backdrop-filter: none; -webkit-backdrop-filter: none;
+  padding: 0 14px calc(env(safe-area-inset-bottom) + 10px); pointer-events: none;
+}
+.bottom-dock > * { pointer-events: auto; }
+.bottom-dock .ad-slot { margin: 0 auto 8px; border-radius: 12px; box-shadow: var(--glass-shadow); }
+.bottom-dock .tabbar, .side .tabbar {
+  max-width: 420px; margin: 0 auto; padding: 6px; gap: 4px; border-radius: 32px; border: 0.5px solid var(--hair);
+  background: var(--glass-tab);
+  backdrop-filter: saturate(190%) blur(26px); -webkit-backdrop-filter: saturate(190%) blur(26px);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-edge);
+}
+.side .tabbar { margin: 8px 12px calc(env(safe-area-inset-bottom) + 12px); border-top: 0.5px solid var(--hair); }
+.tab { border-radius: 26px; padding: 7px 4px 6px; transition: background 0.25s var(--ease), color 0.2s; }
+.tab.on { background: var(--accent-soft); }
+.tab-label { font-size: 11px; }
+
+/* ---------- Chat ---------- */
+.chat-head { box-shadow: inset 0 -0.5px 0 var(--glass-edge); }
+.chat-head .who { font-size: 17px; }
+.chat-head .sub { font-size: var(--fs-cap); }
+.switcher { gap: 6px; }
+.sw-chip { font-size: 13px; font-weight: 600; height: 30px; }
+.composer .icon { color: var(--text-2); }
+.gif-btn { color: var(--text-2); box-shadow: inset 0 0 0 1.5px currentColor; font-size: 12px; font-weight: 700; }
+.roulette-bar, .beacon-banner, .gcall-bar { border-radius: 14px; font-size: 14px; }
+
+/* ---------- Profilo ---------- */
+.toggle > span { font-size: var(--fs-body); }
+.toggle > span b { font-size: var(--fs-head); font-weight: 600; letter-spacing: -0.01em; }
+.field > span { font-size: var(--fs-note); }
+.toast { background: color-mix(in srgb, var(--surface) 92%, transparent); }
+/* Bordo di scorrimento: il contenuto sfuma sotto i controlli che galleggiano (come su iOS) */
+.bottom-dock::before {
+  content: ''; position: absolute; inset: -28px 0 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(to top, var(--bg) 0%, color-mix(in srgb, var(--bg) 85%, transparent) 55%, transparent 100%);
+}

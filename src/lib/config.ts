@@ -221,3 +221,11 @@ export const TICKET_REQUIRED_FROM = Date.parse('2027-01-15T00:00:00Z')
 
 /** Codice sorgente (GPL-3.0): la licenza chiede di renderlo disponibile a chi usa l'app. */
 export const SOURCE_URL = 'https://github.com/nicolorisitano82/DuePassiQui'
+
+/** Tracce lasciate nei luoghi (spots.ts): evento pubblico con testo cifrato dalla cella. */
+export const KIND_SPOT = 7721
+export const SPOT_POW = 16
+export const MAX_SPOT = 280
+export const SPOT_MAX_DAYS = 7
+/** Una traccia ogni 5 minuti (limite solo locale). */
+export const SPOT_EVERY_MS = 5 * 60_000

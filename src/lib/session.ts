@@ -81,6 +81,10 @@ import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from 
 import { tr } from '../i18n'
 import { blockedForever, longIdentity, longKey, rememberBlock, rememberMet, saveTicket, trust } from './identity'
 import { mineTicket, validTicket } from './ticket'
+import { loadFound, openSpot, saveFound, sealSpot, spotCell, spotCellsAround, spotTag, type FoundSpot } from './spots'
+import { beaconSeed } from './beacon'
+import { ROULETTE_CHAT_MS, ROULETTE_DECIDE_MS, ROULETTE_SEEK_MS, roulettePartner, rouletteSlot } from './roulette'
+import { KIND_SPOT, MAX_SPOT, SPOT_EVERY_MS, SPOT_MAX_DAYS, SPOT_POW } from './config'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { KIND_VOUCH, REP_CACHE_MS, TICKET_REQUIRED_FROM, VOUCH_NS, VOUCH_POW } from './config'
 
@@ -146,6 +150,8 @@ export type Conv = {
   pubkey: string
   /** Verifica di persona riuscita (codice a 4 cifre letto sull'altro telefono). */
   verified?: boolean
+  /** Chat nata dalla roulette: dura fino a `until`, poi resta solo se entrambi scelgono di continuare. */
+  roulette?: { until: number; mine?: boolean; theirs?: boolean }
   group?: GroupInfo
   status: ConvStatus
   profile: Profile
@@ -200,7 +206,19 @@ export type State = {
   zoneGroups: Record<string, ZoneGroup>
   /** Attestati di incontro letti dai relay: chiave → reputazione (non salvato). */
   reputation: Record<string, Reputation>
+  /** Tracce lette qui (entro ~100 m), dalla più recente. */
+  spots: Spot[]
+  /** Tracce trovate e conservate su questo dispositivo. */
+  found: FoundSpot[]
+  /** Posizione abbastanza precisa per le tracce (accuratezza in metri, null = sconosciuta). */
+  spotAcc: number | null
+  /** "Sorprendimi" attivo fino a questo istante (ms), oppure null. */
+  roulette: { until: number } | null
+  /** Faro acceso dall'altra persona: chiave → fino a quando (ms). */
+  beacons: Record<string, number>
 }
+
+export type Spot = { id: string; pubkey: string; nick: string; text: string; at: number; exp: number }
 
 /** count: persone diverse che attestano di averla incontrata; known: quante di queste ho incontrato anch'io. */
 export type Reputation = { count: number; known: number; at: number }
@@ -365,6 +383,13 @@ class Session {
   private nearRef = new Map<string, number>() // distanza di riferimento per il verso (m)
   private verCodes = new Map<string, { code: string; exp: number; tries: number }>()
   private ticket: string | undefined
+  private spotSub: { close: () => void } | null = null
+  private spotCellNow: string | null = null
+  private hiddenSpots = new Set<string>()
+  private rlSent: { pk: string; slot: number } | null = null
+  private rlSentTo = new Map<string, number>() // a chi ho scritto, e in quale giro
+  private rlSkip = new Map<string, number>() // chi non ha risposto: saltato per un po'
+  private rlMet = new Set<string>() // già incontrati con la roulette in questa sessione
   private repLoading = new Map<string, Promise<Reputation | null>>()
   private zoneSub: { close: () => void } | null = null
   private zoneDelSub: { close: () => void } | null = null
@@ -445,6 +470,11 @@ class Session {
       board: [],
       zoneGroups: {},
       reputation: {},
+      spots: [],
+      found: loadFound(),
+      spotAcc: null,
+      roulette: null,
+      beacons: {},
     }
   }
 
@@ -654,6 +684,7 @@ class Session {
       window.setInterval(() => this.publishPresence(), PRESENCE_INTERVAL_MS),
       window.setInterval(() => this.prunePeers(), 5_000),
       window.setInterval(() => this.pruneZone(), 30_000),
+      window.setInterval(() => this.rouletteTick(), 3_000),
     )
   }
 
@@ -712,7 +743,7 @@ class Session {
     this.teardown()
     this.set({
       status: 'idle', error: null, peers: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET, savedChats: 0,
-      nickSuffix: null, nickClash: null, reputation: {},
+      nickSuffix: null, nickClash: null, reputation: {}, spots: [], spotAcc: null, roulette: null, beacons: {},
     })
   }
 
@@ -749,6 +780,12 @@ class Session {
     this.verCodes.clear()
     this.repLoading.clear()
     this.ticket = undefined
+    this.spotSub?.close()
+    this.spotSub = null
+    this.spotCellNow = null
+    this.rlSent = null
+    this.rlSentTo.clear()
+    this.rlSkip.clear()
     this.reportsBy.clear()
     this.typingSentAt.clear()
     clearTimeout(this.typingTimer)
@@ -845,6 +882,7 @@ class Session {
 
   // --- posizione / presenza ---
   private async onFix(fix: Fix, epoch: number) {
+    this.onSpotFix(fix)
     const cell = cellOf(fix)
     if (cell === this.state.cell) return
     const { presence, listen } = await this.presenceRelaysFor(cell)
@@ -868,6 +906,7 @@ class Session {
     )
     this.subscribeReports()
     this.subscribeZone()
+    this.subscribeSpots()
   }
 
   private publishPresence(leave = false): Promise<string>[] {
@@ -892,6 +931,7 @@ class Session {
           : presenceContent(
               this.publicProfile(), this.state.radius, this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)),
               this.state.available, 0, this.ticket, this.isLongIdentity(),
+              !!this.state.roulette && this.state.roulette.until > Date.now(),
             ),
       },
       POW_DIFFICULTY,
@@ -1021,6 +1061,9 @@ class Session {
       return
     }
 
+    // Roulette: la chat nasce dall'abbinamento reciproco, senza richiesta.
+    if (p.t === 'rl') return this.onRoulette(from, p)
+
     if (!conv) return
 
     // Chiamate: solo nelle chat attive. Audio e video poi vanno diretti tra i telefoni.
@@ -1087,6 +1130,12 @@ class Session {
         return
       case 'ver-ok':
         if (conv.status === 'active') this.onVerifyResult(from, p.ok)
+        return
+      case 'faro':
+        if (conv.status === 'active') this.onBeacon(from, p.on)
+        return
+      case 'rl-k':
+        if (conv.status === 'active') this.onRouletteKeep(from, p.keep)
         return
     }
 
@@ -1735,6 +1784,270 @@ class Session {
     rememberMet(key)
     void this.publishVouch(key).then(() => setTimeout(() => void this.lookupRep(key, true), 3_000))
     if (this.pool && this.state.cell) this.publishPresence() // conteggio "incontrato di persona" aggiornato
+  }
+
+  // ---------- Tracce nei luoghi ----------
+
+  /** Nuova posizione: se cambia la cella da ~38 m, si ascoltano le tracce della zona intorno. */
+  private onSpotFix(fix: Fix) {
+    if (this.state.spotAcc !== Math.round(fix.acc)) this.set({ spotAcc: Math.round(fix.acc) })
+    const cell = spotCell(fix.lat, fix.lon)
+    if (cell === this.spotCellNow) return
+    this.spotCellNow = cell
+    // Le tracce delle celle lasciate non si leggono più (bisogna esserci).
+    const near = new Set(spotCellsAround(cell).map(spotTag))
+    this.set({ spots: this.state.spots.filter((x) => near.has(this.spotTagOf.get(x.id) ?? '')) })
+    this.subscribeSpots()
+  }
+
+  private spotTagOf = new Map<string, string>()
+
+  private subscribeSpots() {
+    if (!this.pool || !this.spotCellNow || !this.state.net.listen.length) return
+    this.spotSub?.close()
+    const cells = spotCellsAround(this.spotCellNow)
+    const byTag = new Map(cells.map((c) => [spotTag(c), c]))
+    this.spotSub = this.pool.subscribe(
+      uniq([...this.state.net.listen, ...this.state.net.presence]),
+      { kinds: [KIND_SPOT], '#x': [...byTag.keys()] },
+      { onevent: (ev) => void this.onSpot(ev, byTag) },
+    )
+  }
+
+  private async onSpot(ev: NostrEvent, byTag: Map<string, string>) {
+    const now = Math.floor(Date.now() / 1000)
+    if (ev.kind !== KIND_SPOT || getPow(ev.id) < SPOT_POW || this.isBlocked(ev.pubkey) || this.hiddenSpots.has(ev.id)) return
+    if (this.state.spots.some((x) => x.id === ev.id)) return
+    const tag = ev.tags.find((t) => t[0] === 'x')?.[1]
+    const cell = tag && byTag.get(tag)
+    const exp = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1])
+    if (!cell || !exp || exp <= now || exp - ev.created_at > SPOT_MAX_DAYS * 86400 + 60) return
+    const c = await openSpot(cell, ev.content)
+    if (!c || c.app !== APP_TAG || typeof c.text !== 'string' || typeof c.n !== 'string') return
+    const text = c.text.trim().slice(0, MAX_SPOT)
+    const nick = cleanNick(c.n)
+    if (!text || !isValidNick(nick) || this.state.spots.some((x) => x.id === ev.id)) return
+    this.spotTagOf.set(ev.id, tag)
+    const spot: Spot = { id: ev.id, pubkey: ev.pubkey, nick, text, at: ev.created_at * 1000, exp: exp * 1000 }
+    const spots = [spot, ...this.state.spots].sort((a, b) => b.at - a.at).slice(0, 50)
+    // Raccolta: le tracce degli altri trovate qui restano sul dispositivo.
+    let found = this.state.found
+    if (ev.pubkey !== this.pk && !found.some((f) => f.id === ev.id)) {
+      found = [...found, { id: ev.id, text, nick, at: spot.at, foundAt: Date.now() }].slice(-200)
+      saveFound(found)
+    }
+    this.set({ spots, found })
+  }
+
+  /** Quanto manca prima di poter lasciare un'altra traccia (ms). */
+  spotWait(): number {
+    let last = 0
+    try {
+      last = Number(localStorage.getItem('duepassiqui.lastSpot') ?? 0)
+    } catch {
+      /* ignora */
+    }
+    return Math.max(0, last + SPOT_EVERY_MS - Date.now())
+  }
+
+  /** Lascia una traccia qui: posizione precisa una tantum, testo cifrato con la chiave della cella. */
+  async leaveSpot(text: string, days: number): Promise<string | null> {
+    const t = text.trim().slice(0, MAX_SPOT)
+    if (!t || !this.pool || !this.sk || !this.pk || this.spotWait() > 0) return tr().spots.notNow
+    let fix: Fix
+    try {
+      fix = await preciseFix()
+    } catch (e) {
+      return tr().sys.locationUnavailable((e as Error).message)
+    }
+    const cell = spotCell(fix.lat, fix.lon)
+    const now = Math.floor(Date.now() / 1000)
+    const exp = now + Math.min(SPOT_MAX_DAYS, Math.max(1, days)) * 86400
+    const content = await sealSpot(cell, { app: APP_TAG, text: t, n: this.myNick() })
+    const mined = minePow(
+      { kind: KIND_SPOT, pubkey: this.pk, created_at: now, tags: [['x', spotTag(cell)], ['expiration', String(exp)]], content },
+      SPOT_POW,
+    )
+    const ev = finalizeEvent({ kind: mined.kind, created_at: mined.created_at, tags: mined.tags, content: mined.content }, this.sk)
+    this.pool.publish(uniq([...this.state.net.presence, ...this.state.net.listen]), ev).forEach((p) => p.catch(() => {}))
+    try {
+      localStorage.setItem('duepassiqui.lastSpot', String(Date.now()))
+    } catch {
+      /* ignora */
+    }
+    await this.onSpot(ev, new Map(spotCellsAround(cell).map((c) => [spotTag(c), c])))
+    return null
+  }
+
+  hideSpot(id: string) {
+    this.hiddenSpots.add(id)
+    this.set({ spots: this.state.spots.filter((x) => x.id !== id) })
+  }
+
+  /** Cancella una mia traccia (NIP-09). */
+  deleteSpot(id: string) {
+    const x = this.state.spots.find((s) => s.id === id)
+    if (!x || x.pubkey !== this.pk || !this.sk || !this.pool) return
+    const ev = finalizeEvent({ kind: 5, created_at: Math.floor(Date.now() / 1000), tags: [['e', id], ['k', String(KIND_SPOT)]], content: '' }, this.sk)
+    this.pool.publish(uniq([...this.state.net.presence, ...this.state.net.listen]), ev).forEach((p) => p.catch(() => {}))
+    this.hideSpot(id)
+  }
+
+  forgetFound() {
+    saveFound([])
+    this.set({ found: [] })
+  }
+
+  // ---------- Faro ----------
+
+  /** Seme comune per i colori del faro (lo calcolano entrambi, nulla passa in rete). */
+  beaconSeedFor(key: string): Uint8Array | null {
+    const c = this.state.convs[key]
+    if (!this.sk || !c || c.group || c.status !== 'active') return null
+    return beaconSeed(this.sk, key)
+  }
+
+  /** Acceso o spento il faro: lo dico all'altra persona, che può accendere il suo. */
+  setBeacon(key: string, on: boolean) {
+    const c = this.state.convs[key]
+    if (!c || c.group || c.status !== 'active') return
+    // Lo spegnimento parte poco dopo: se il faro si riaccende subito (schermata rimontata) si annulla.
+    clearTimeout(this.beaconOff.get(key))
+    this.beaconOff.delete(key)
+    if (on) {
+      if (this.beaconOn.has(key)) return
+      this.beaconOn.add(key)
+      void this.send(key, { t: 'faro', on: true })
+      return
+    }
+    this.beaconOff.set(
+      key,
+      setTimeout(() => {
+        this.beaconOff.delete(key)
+        this.beaconOn.delete(key)
+        void this.send(key, { t: 'faro', on: false })
+      }, 1_500),
+    )
+  }
+  private beaconOn = new Set<string>()
+  private beaconOff = new Map<string, ReturnType<typeof setTimeout>>()
+
+  private onBeacon(from: string, on: boolean) {
+    const beacons = { ...this.state.beacons }
+    if (on) beacons[from] = Date.now() + 15 * 60_000
+    else delete beacons[from]
+    this.set({ beacons })
+    if (on) this.sys(from, tr().beacon.peerOn)
+  }
+
+  // ---------- Roulette ----------
+
+  /** "Sorprendimi": cerco qualcuno per qualche minuto (null = smetto). */
+  setRoulette(on: boolean) {
+    this.rlSent = null
+    this.set({ roulette: on ? { until: Date.now() + ROULETTE_SEEK_MS } : null })
+    if (this.pool && this.state.cell) this.publishPresence()
+    if (on) this.rouletteTick()
+  }
+
+  /** Chi cerca anche lui, tra le persone che vedo (e che passano i miei filtri). */
+  rouletteSeekers(): string[] {
+    const now = Date.now()
+    const min = trust().minVouches
+    return Object.values(this.state.peers)
+      .filter((p) => p.rl && now - p.at < PEER_TTL_MS && !this.state.convs[p.pubkey] && !this.rlMet.has(p.pubkey))
+      .filter((p) => (this.rlSkip.get(p.pubkey) ?? 0) < now)
+      .filter((p) => !min || (this.state.reputation[p.pubkey]?.count ?? 0) >= min)
+      .map((p) => p.pubkey)
+  }
+
+  private rlPayload(slot: number): Payload {
+    return {
+      t: 'rl', slot, n: this.myNick(), d: this.state.profile.description, tags: this.state.profile.tags,
+      ib: this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)),
+    }
+  }
+
+  private rouletteTick() {
+    const now = Date.now()
+    // Chat della roulette: scadenza, decisione, chiusura.
+    for (const c of Object.values(this.state.convs)) {
+      const r = c.roulette
+      if (!r || c.status !== 'active') continue
+      if (r.mine === false || r.theirs === false || now > r.until + ROULETTE_DECIDE_MS) {
+        void this.closeChat(c.pubkey)
+      }
+    }
+    const rl = this.state.roulette
+    if (!rl) return
+    if (rl.until < now) return this.setRoulette(false)
+    if (!this.pk) return
+    const slot = rouletteSlot(now)
+    if (this.rlSent && this.rlSent.slot === slot) return
+    if (this.rlSent) this.rlSkip.set(this.rlSent.pk, now + 60_000) // non ha risposto nel giro precedente
+    const partner = roulettePartner(this.pk, this.rouletteSeekers(), slot)
+    this.rlSent = partner ? { pk: partner, slot } : null
+    if (partner) {
+      this.rlSentTo.set(partner, slot)
+      void this.send(partner, this.rlPayload(slot))
+    }
+  }
+
+  private onRoulette(from: string, p: Extract<Payload, { t: 'rl' }>) {
+    const rl = this.state.roulette
+    if (!rl || rl.until < Date.now() || !this.pk || this.state.convs[from] || this.rlMet.has(from)) return
+    const slot = rouletteSlot()
+    if (Math.abs(p.slot - slot) > 1) return
+    // Risposta al mio invito: basta questa (l'altra persona può aver già tolto "cerco" dalla presenza).
+    const reply = (this.rlSentTo.get(from) ?? -9) >= slot - 1
+    // Altrimenti: solo chi vedo in zona mentre cerca, e che scelgo anch'io con lo stesso calcolo.
+    if (!reply && (!this.state.peers[from]?.rl || roulettePartner(this.pk, this.rouletteSeekers(), p.slot) !== from)) return
+    if (!reply) void this.send(from, this.rlPayload(p.slot))
+    this.noteInbox(from, p.ib)
+    this.rlMet.add(from)
+    this.rlSent = null
+    this.rlSentTo.clear()
+    const at = Date.now()
+    this.setConv({
+      pubkey: from,
+      status: 'active',
+      profile: { nick: p.n, description: p.d, tags: p.tags },
+      roulette: { until: at + ROULETTE_CHAT_MS },
+      messages: [{ id: localId(), at, from: 'system', kind: 'text', text: tr().roulette.matched }],
+      unread: 1,
+      updatedAt: at,
+    })
+    this.set({ roulette: null })
+    if (this.state.cell) this.publishPresence()
+  }
+
+  /** Dopo i 5 minuti: continuo (true) o chiudo (false). */
+  rouletteKeep(key: string, keep: boolean) {
+    const c = this.state.convs[key]
+    if (!c?.roulette || c.status !== 'active') return
+    void this.send(key, { t: 'rl-k', keep })
+    if (!keep) return void this.closeChat(key)
+    this.applyKeep(key, { ...c.roulette, mine: true })
+  }
+
+  private onRouletteKeep(from: string, keep: boolean) {
+    const c = this.state.convs[from]
+    if (!c?.roulette) return
+    if (!keep) {
+      this.updateConv(from, { status: 'closed', roulette: undefined })
+      this.sys(from, tr().roulette.ended)
+      return
+    }
+    this.applyKeep(from, { ...c.roulette, theirs: true })
+  }
+
+  private applyKeep(key: string, r: NonNullable<Conv['roulette']>) {
+    if (r.mine && r.theirs) {
+      this.updateConv(key, { roulette: undefined })
+      this.sys(key, tr().roulette.kept)
+    } else {
+      this.updateConv(key, { roulette: r })
+    }
   }
 
   // ---------- Fiducia: biglietto d'ingresso, attestati, blocchi ricordati ----------

@@ -1,86 +1,117 @@
 # DuePassiQui
 
-PWA per incontrare persone vicine (distanza a scelta: 1, 2, 5, 10 o 20 km). Anonima, senza server proprio, chat cifrate end-to-end.
+**English** · [Italiano](README.it.md)
 
-## Avvio
+**Meet people a few steps away: anonymous, serverless and end-to-end encrypted.**
+
+DuePassiQui ("two steps from here") is a Progressive Web App for meeting people nearby, right now. Choose a range (1, 2, 5, 10 or 20 km), introduce yourself with a nickname and a couple of lines, and see who is available around you. There is no sign-up, no profile photo and no phone number. Your exact location never leaves your phone, and there is no backend: everything runs in the browser on top of public [Nostr](https://nostr.com/) relays.
+
+🌐 **Live:** <https://duepassiqui.altervista.org/> · 📖 [How it works](https://duepassiqui.altervista.org/how-it-works.html)
+
+## Features
+
+- **Nearby, privately.** Others only see your ~1 km area, never your position or the distance between you. Visibility is mutual: two people only see each other within the smaller of their two ranges.
+- **Temporary identity.** A fresh Nostr key is created on activation. "Deactivate" destroys it along with your chats.
+- **End-to-end encrypted chats** (NIP-17 gift wraps, NIP-44), with delivery receipts, retries, reactions and a typing indicator.
+- **Photos, videos, GIFs and voice messages**, AES-256-GCM encrypted and sent through Blossom servers. They can be **timed**: open once, then they self-destruct. GPS metadata is stripped from photos and videos.
+- **Group chats** of up to 8 people with no group server and no shared key, plus **open zone groups** that nearby people can join.
+- **Voice and video calls straight from phone to phone** (WebRTC), direct first, optional STUN, **never TURN**. Video adapts to your connection. You can pick your microphone, camera and speaker.
+- **Group calls** as a full mesh: audio for up to 8 people, video for up to 4.
+- **Meeting tools:**
+  - "Available for…" (coffee, drinks, a walk…);
+  - "Let's meet here" proposals;
+  - live approach, which shows only an approximate distance;
+  - in-person verification with a 4-digit code.
+- **Zone board**: short public posts that expire after a few hours.
+- **Traces in places**: messages left at an exact spot, readable only by people who pass by.
+- **Beacon**: both screens flash the same colours so you can spot each other in a crowd.
+- **5-minute roulette**: a random chat with someone nearby who is looking too; it continues only if you both want.
+- **Trust without fingerprinting:**
+  - proof-of-work entry tickets;
+  - optional identity with reputation;
+  - signed in-person vouches (NIP-32);
+  - "New" badges and filters;
+  - local block memory;
+  - nearby reports (NIP-56).
+- **Local notifications**, installable PWA, Italian and English UI.
+
+## Getting started
 
 ```bash
 npm install
-npm run dev      # http://localhost:5173
-npm run build    # sito statico in dist/ (pubblicabile su qualunque hosting statico o IPFS)
+npm run dev       # http://localhost:5173
+npm run build     # static site in dist/ (any static host or IPFS)
+npm run release   # build + zip for upload
 ```
 
-La geolocalizzazione richiede HTTPS (o localhost). Per provare da telefono in rete locale serve un tunnel HTTPS.
+Geolocation needs HTTPS (or `localhost`). To test from a phone on your LAN, use an HTTPS tunnel. In development the session is exposed in the console as `window.duepassiqui`.
 
-In sviluppo la sessione è raggiungibile dalla console come `window.duepassiqui`.
+Site options live in [`public/config.json`](public/config.json): ad banner, Iubenda consent, GIPHY key, calls and STUN servers. Protocol parameters and relay lists live in [`src/lib/config.ts`](src/lib/config.ts).
 
-## Come funziona
+## How it works
 
-| Fase | Meccanismo |
+| Area | Mechanism |
 |---|---|
-| Identità | Coppia di chiavi Nostr generata a ogni attivazione, distrutta alla disattivazione. Nickname obbligatorio (2–24 caratteri, scelto liberamente), visibile nella lista e in chat. |
-| Nickname doppio | Se in zona c'è già qualcuno con lo stesso nickname (senza distinzione maiuscole/minuscole), uno dei due, quello con la chiave temporanea "maggiore", aggiunge per la sessione un suffisso casuale di 5 caratteri (es. `Alba-k3x9q`). Si controlla solo per chi rinnova l'annuncio, così i "fantasmi" di sessioni chiuse non fanno cambiare nome. Il nickname salvato non cambia. |
-| Verifica relay | All'avvio ogni relay viene provato: quelli di presenza devono rimandare indietro un evento effimero, quelli inbox devono conservare e restituire un gift wrap. |
-| Relay di presenza | Scelti con rendezvous hashing sull'area (geohash a 4 caratteri, ~40 km): i primi 3 funzionanti. Tutti nella stessa città usano gli stessi relay senza coordinarsi. |
-| Relay inbox | Scelti con rendezvous hashing sulla chiave del destinatario, da un gruppo **disgiunto** da quello di presenza: chi vede la tua zona non vede con chi parli. Ognuno dichiara dove ascolta (`ib` nell'annuncio e nella richiesta di chat, solo relay della lista ufficiale), e si usano sia i primi relay funzionanti sia i primi della classifica teorica: un esito diverso della verifica non separa più due persone. |
-| Presenza | Evento effimero kind `20777` con due tag `g`: geohash a 6 caratteri (~1.2 × 0.6 km, la zona) e a 5 caratteri (~5 km, per chi cerca lontano). Contenuto con nickname, descrizione, interessi e distanza scelta `r`. PoW 12 bit, ogni 20 s. Nessuna distanza mostrata (anti-trilaterazione). |
-| Distanza | 1, 2, 5, 10 o 20 km, scelta prima di attivarsi e modificabile dal Profilo. Visibilità reciproca: due persone si vedono solo entro la distanza minore tra le due scelte. Fino a 2 km si ascoltano celle da ~1 km, fino a 10 km celle da ~5 km (15–69 celle per richiesta), a 20 km celle da ~20–40 km (poche unità); la distanza esatta tra le celle si filtra sul telefono. |
-| Uscita | Annuncio `gone` alla disattivazione e alla chiusura della scheda. |
-| Chat | NIP-17 (kind 14 dentro seal + gift wrap NIP-59, cifratura NIP-44). Contenuti accettati solo dopo "Accetta". |
-| Consegna | Ogni messaggio ha un `mid`: chi riceve risponde `ack`, chi invia ritenta dopo 15 s (max 3 tentativi), poi mostra "Riprova". I doppioni vengono scartati. |
-| Ripresa | Al ritorno in primo piano (dopo 5 s) o al ritorno della rete: nuova iscrizione e nuovo annuncio. I messaggi arrivati nel frattempo restano sui relay inbox. |
-| Foto | Ridotta a 2048 px (EXIF rimossi), max 10 MB. |
-| Video | MP4, MOV o WebM, max 50 MB e 60 s. Dai file MP4/MOV vengono tolti i metadati (box `udta`, `meta`, `uuid` trasformati in `free` della stessa lunghezza, date azzerate): niente posizione GPS, video identico. |
-| Trasporto foto/video | Cifratura AES-256-GCM con chiave casuale, caricamento su Blossom. Link, hash, chiave, IV e tipo viaggiano nel messaggio privato. Chi riceve scarica solo da server noti, verifica hash e dimensione, decifra, controlla che sia davvero un'immagine o un video, conferma con `got`; chi invia cancella il file. Cancellazione comunque dopo 10 min o a fine sessione. |
-| A tempo (10/20/30 s) | Si apre una sola volta a schermo intero; resta visibile per i secondi scelti (un video almeno per tutta la sua durata), poi il file viene rilasciato dalla memoria. Uscire dall'app lo distrugge subito. Chi invia non conserva l'anteprima e riceve `seen` all'apertura. Screenshot e registrazioni dello schermo non si possono impedire. |
-| GIF | Selettore GIPHY nella chat (tendenze, ricerca, "Powered by GIPHY"), attivo con `gifs.apiKey` in `config.json`. La GIF scelta (versione `downsized`, max 10 MB, solo dalla CDN di GIPHY) viene inviata cifrata via Blossom senza ricompressione, così resta animata; chi riceve non contatta GIPHY. Anche le GIF scelte dalla galleria restano animate. |
-| Chiamate | Audio e video WebRTC **diretti** tra i telefoni (DTLS-SRTP), solo in chat accettate. Offerta e risposta (SDP completi) viaggiano nella chat cifrata NIP-17. A livelli: 1) predefinito senza alcun server ICE (indirizzi del dispositivo, IPv6 compreso, e "peer-reflexive"); 2) se non si collega, chi chiama può riprovare con 2 server STUN scelti a caso (lista in `config.ts` o `calls.stunServers` in `config.json`), che vedono solo l'IP; 3) mai TURN. L'altra persona vede il tuo IP: l'interfaccia lo dice prima di chiamare e di rispondere. Un'unica chiamata per volta (le altre ricevono "occupato"); squillo solo con l'app aperta. |
-| Gruppi | Fino a 8 persone, invitate tra chi è in zona o in chat; ognuno deve accettare. **Nessun server di gruppo e nessuna chiave condivisa**: ogni messaggio è una busta NIP-17 per ciascun membro, con conferma di ricezione da ognuno (doppia spunta = arrivato a tutti) e reinvio a chi manca; foto e video si caricano una volta su Blossom e si cancellano quando tutti li hanno scaricati. Chi riceve accetta contenuti solo da chi è nell'elenco dei membri. L'elenco lo tiene chi ha creato il gruppo (versione crescente, `g-mem`); se esce, lo gestisce il primo membro rimasto nell'ordine di ingresso, calcolato allo stesso modo da tutti. Chiamate di gruppo: vedi riga seguente. |
-| Licenza | GPL-3.0-or-later (`LICENSE`). Dipendenze in produzione con licenze compatibili: MIT (React, three.js, @noble, @scure, ngeohash), Unlicense (nostr-tools); runtime Workbox nel service worker: MIT. Il codice sorgente è collegato dall'app (Profilo → "Codice sorgente"), come chiede la GPL per il JavaScript distribuito ai browser. Servizi esterni caricati a parte e non inclusi nel codice: Iubenda, banner Altervista, API GIPHY, relay Nostr, server Blossom e STUN pubblici. |
-| Fiducia senza impronte | Nessun fingerprinting del dispositivo (il browser non espone MAC o IMEI, e un'impronta pubblicata farebbe riconoscere chiunque tra una sessione e l'altra). Invece: 1) **biglietto d'ingresso** per ogni identità, una prova di lavoro di 18 bit sulla chiave calcolata in un Web Worker (`src/lib/ticket.ts`, circa 1 s su computer, qualche secondo su telefono), che rende lento creare identità in serie; dal 15/01/2027 gli annunci senza biglietto vengono ignorati; 2) **identità con reputazione** facoltativa (`src/lib/identity.ts`): la chiave resta sul dispositivo anche dopo "Disattiva"; 3) **attestati di incontro**: dopo la verifica con il codice ognuno pubblica un evento NIP-32 (kind 1985, spazio `duepassiqui`, proof-of-work 16) sui relay scelti dalla chiave dell'altra persona; si contano gli autori diversi, e a parte quelli che hai incontrato anche tu; 4) segno **Nuovo** e filtri ("1+ / 3+ attestati" nei Vicini, richieste solo da chi ha attestati); 5) **memoria locale dei blocchi**: chiave e profilo restano solo su questo dispositivo per 180 giorni, nascondono di nuovo un'identità stabile bloccata e avvisano se ricompare un profilo molto simile. Limite: attestati falsi da identità create apposta sono possibili (costano la prova di lavoro); per questo contano di più quelli di persone che conosci. |
-| SEO | `index.html` contiene testo statico (titolo H1, come funziona, privacy, FAQ) che i motori leggono anche senza JavaScript e che l'app sostituisce all'avvio; dati strutturati schema.org (WebSite, WebApplication, FAQPage); guide statiche `public/come-funziona.html` e `public/how-it-works.html` collegate con hreflang; `robots.txt` e `sitemap.xml`; `ad.html` escluso. Dopo la pubblicazione: verificare il sito in Google Search Console e Bing Webmaster Tools e inviare la sitemap. |
-| Video adattivo e dispositivi | Ogni telefono regola solo ciò che invia (`src/lib/adapt.ts`): ogni 2 s legge le statistiche WebRTC (banda stimata, pacchetti persi, latenza, limite CPU) e sceglie un gradino tra 720p/2,5 Mbit/s e 180p/100 kbit/s con `RTCRtpSender.setParameters` (risoluzione, fotogrammi, bitrate). Scende subito, risale dopo 8 s di rete buona e mai entro 15 s da una discesa; parte da 480p, più basso con Risparmio dati o 2G/3G. L'audio ha priorità alta. Microfono, fotocamera e altoparlante si scelgono nel Profilo o durante la chiamata (`src/lib/media.ts`): la scelta resta sul dispositivo, il cambio in chiamata usa `replaceTrack` senza rinegoziare, e se il dispositivo salvato è scollegato si usa il predefinito. |
-| Chiamate di gruppo | **Audio fino a 8 persone, video fino a 4**, **maglia completa**: ogni coppia ha un collegamento WebRTC diretto (DTLS-SRTP), nessun server multimediale, mai TURN. Chi è in chiamata lo annuncia ai membri (`gc-in`) e risponde una volta a chi arriva, così ognuno scopre i presenti senza stato centrale; per ogni coppia offre chi ha la chiave minore (niente offerte incrociate). SDP completi nella chat di gruppo cifrata. Coppie che non si collegano: "Riprova con STUN", coppia per coppia. Si entra e si esce liberamente; gli altri restano collegati. Indicatore di chi parla calcolato in locale. Schermata con la maglia in three.js; si può ridurre e tornare alla chat. Video: ogni collegamento negozia fin dall'inizio un canale video (vuoto a fotocamera spenta), così accenderla o spegnerla è un `replaceTrack` senza rinegoziare; chi la accende lo dice agli altri (`gc-cam`). Con più collegamenti la qualità massima scende (adattamento per coppia, `adapt.ts` con tetto); se entra la quinta persona la fotocamera si spegne. Con il video acceso la schermata diventa una griglia di riquadri. Progetto in `docs/CHIAMATE-DI-GRUPPO.md`. |
-| Notifiche | **Locali**, senza server (Profilo → Notifiche, con permesso del browser): messaggi, richieste, inviti ai gruppi, chiamate e squilli di gruppo, solo con l'app in background. Di base dicono solo chi scrive; il testo è un'opzione. Il tocco apre la chat giusta (`public/notify-sw.js`, caricato dal service worker). Limite: arrivano solo finché il sistema tiene viva l'app; ad app sospesa servirebbe il push, che richiede un server. |
-| Reazioni e "sta scrivendo" | Reazione a un messaggio con pressione lunga (o tasto destro): un'emoji a testa da un insieme fisso (❤️ 😂 👍 😮 😢 🔥), stessa emoji = tolta. Payload `rx` (nei gruppi `g-rx` a tutti), senza conferma. "Sta scrivendo" (`typ` / `g-typ`) parte al massimo ogni 4 s mentre si scrive e resta visibile 5 s; porta l'ora di invio, così gli avvisi vecchi che i relay ripetono alla ripresa vengono ignorati. Ogni avviso è una busta NIP-17 come un messaggio. |
-| Ci vediamo qui | Dal pulsante posizione: "Proponi un incontro" con luogo (testo, max 60 caratteri), ora (tra 15/30/60/120 min) e, se scelto, la posizione attuale come punto sulla mappa (OpenStreetMap). È un contenuto come gli altri (`meet`, con conferma e reinvio, anche nei gruppi); le risposte "Ci sono / Non posso" sono `meet-r` (`g-meet-r` nei gruppi) e si possono cambiare fino a un'ora dopo l'incontro. |
-| Disponibile per | Caffè, aperitivo, mangiare, passeggiata, sport o due chiacchiere, per 1, 2 o 4 ore, dalla lista dei vicini. Viaggia nell'annuncio di presenza (`av`, con scadenza): dopo la scadenza non si annuncia più e chi riceve lo ignora (massimo 4 ore). La lista mette prima chi è disponibile e ha filtri per attività. |
-| Segnalazioni | "Blocca e segnala" (chat e lista vicini): blocca e pubblica un evento NIP-56 (kind `1984`) con la chiave segnalata, il motivo, la zona (tag `g` a 4 e 5 caratteri), proof-of-work a 16 bit e scadenza di 24 ore. Ognuno ascolta le segnalazioni delle aree vicine e conta da solo quante persone diverse hanno segnalato una chiave: da 2 in su compare l'avviso "Segnalato da N persone in zona". Nessuno viene nascosto. **Limiti:** le identità sono gratuite, quindi chi vuole può crearne più d'una per segnalare qualcuno (il proof-of-work rende solo più lento farlo), e chi è segnalato può ripartire con una nuova identità. È un avviso, non un giudizio. |
-| Messaggi vocali | Tieni premuto il microfono nella barra di scrittura (quando è vuota), rilascia per inviare, trascina a sinistra per annullare; massimo 60 s. `MediaRecorder` con Opus/WebM (o AAC/MP4 su Safari) a 32 kbit/s, microfono scelto nel Profilo. Il file viaggia cifrato su Blossom come foto e video (`blob` con `mime` audio e durata `dur`, max 2 MB); chi riceve controlla che sia davvero un contenitore audio. Bolla con play/pausa, avanzamento e durata. |
-| Avvicinamento | Nelle chat a due, dal menu: "Chiedi di avvicinarvi". Solo se accettano entrambi (`near`), per 15 minuti: GPS preciso acceso solo in quel periodo, posizione inviata cifrata ogni 10 s (`near-u`, ignorata se più vecchia di 30 s). Lo schermo mostra solo la distanza arrotondata ("circa 300 m", "vicinissimi") e se ci si avvicina, mai coordinate o mappa; **però il telefono dell'altra persona riceve la posizione precisa**, come con "Invia posizione". Si ferma da solo dopo 15 minuti, o quando uno dei due lo ferma o chiude la chat. |
-| Verifica di persona | Dal menu della chat: una persona mostra un codice di 4 cifre (casuale, valido 5 minuti, al massimo 3 tentativi), l'altra lo scrive (`ver-c`); se coincide entrambi ricevono "Incontrati di persona" (`ver-ok`) e la chat mostra il segno verde. Il codice non passa dalla rete prima di essere scritto. Nell'annuncio di presenza va il numero di persone che ti hanno verificato in questa sessione (`vc`): **è dichiarato dal tuo telefono e nessuno può controllarlo**, quindi è un indizio, non una prova. |
-| Bacheca di zona | Messaggi pubblici e anonimi (max 280 caratteri) che restano 1, 3 o 6 ore: evento kind `7720` firmato con la chiave temporanea, proof-of-work 16 bit, tag `g` della zona (4, 5 e 6 caratteri), scadenza NIP-40 e distanza scelta nel contenuto. Si vede solo entro la distanza reciproca, come la presenza. "Rispondi in privato" manda una richiesta di chat a chi ha scritto, se è in zona. Si può nascondere un messaggio, segnalare chi l'ha scritto (stesso meccanismo delle segnalazioni) o cancellare il proprio (NIP-09, kind `5`). Un messaggio ogni 10 minuti (limite solo locale). **Limiti:** chiunque può scrivere con identità sempre nuove; il proof-of-work e la scadenza riducono lo spam ma non lo impediscono, e i relay possono non rispettare cancellazioni e scadenze. |
-| Gruppi aperti di zona | Alla creazione di un gruppo: "Aperto a chi è in zona". Chi lo gestisce annuncia nome e numero di membri con lo stesso evento della bacheca (tipo `og`, scadenza 10 minuti, rinnovato ogni 4 finché l'app è aperta), e il gruppo compare in "Gruppi in zona" a chi è entro la distanza reciproca. "Entra" manda `g-join` a chi lo gestisce, che accetta da solo finché c'è posto (8 persone, come gli altri gruppi: oltre, le chiamate in maglia non reggerebbero); poi vale il solito elenco `g-mem`. Se nessuno lo rinnova l'annuncio scade e il gruppo sparisce dalla lista. **Limiti:** chiunque in zona può entrare, quindi va usato per luoghi ed eventi, non per conversazioni private; chi gestisce il gruppo può togliere le persone. |
-| Foto (ripiego) | Se nessun server Blossom risponde: versione ≤ 22 KB dentro il messaggio cifrato. |
-| Posizione precisa | Solo in chat, su conferma, con scadenza di 30 min. |
-| Persistenza | Con "Ricorda le chat" (predefinito, disattivabile nel Profilo) chiave temporanea, chat, messaggi in sospeso e file da cancellare vengono salvati in `localStorage`. Chiudendo il browser si sparisce dalla zona ma le chat restano aperte; riaprendo l'app riprende da sola, recupera dai relay i messaggi arrivati nel frattempo e reinvia quelli non confermati. Foto, video e contenuti a tempo non vengono salvati. Sessioni salvate più vecchie di 7 giorni vengono scartate. "Disattiva" cancella tutto. |
-| Una scheda sola | Web Locks: l'app può essere attiva in una sola scheda per volta, perché due schede con la stessa identità salvata si sovrascriverebbero. |
-| Senza posizione | Se la posizione non è disponibile (permesso negato) non si è visibili in zona, ma le chat funzionano; "Riprova" riavvia la geolocalizzazione. |
-| Banner | Codice Altervista in `ad.html`, caricato in un iframe `sandbox` senza `allow-same-origin`: origine opaca, nessun accesso a storage, DOM o chiave dell'app. 728×90 su schermi larghi (in cima alla colonna principale), 320×50 sul telefono (sopra la barra a tab), mai dentro le chat. Attivabile da `config.json`. |
-| Anteprima social | Meta tag Open Graph/Twitter in `index.html`, immagine `public/og-image.jpg` (1200×630) generata da `design/og-image.html` con `npm run og-image`. |
-| Lingua | Italiano e inglese (`src/i18n.ts`). Automatica: la prima lingua del browser tra le due (`navigator.languages`), altrimenti inglese; segue i cambi di lingua del browser. Scelta manuale nel Profilo e nella schermata iniziale, ricordata sul dispositivo. Dizionari tipizzati: una chiave inglese mancante blocca la build. I messaggi di sistema nelle chat restano nella lingua in cui sono stati scritti. |
-| Consenso cookie | Iubenda (widget embed), attivabile da `config.json` con `widgetId` (solo UUID: l'URL lo costruisce l'app). Consenso rilevato via TCF (`__tcfapi`) o API Iubenda; gli annunci si caricano solo dopo la scelta. È l'unico script di terze parti nella pagina dell'app. |
+| Identity | A Nostr key pair is generated on each activation and destroyed on deactivation. A nickname (2–24 chars) is required. If someone nearby already uses the same nickname, the holder of the "larger" key adds a random 5-char suffix for that session. |
+| Relay check | At startup each relay is tested. Presence relays must echo an ephemeral event; inbox relays must store and return a gift wrap. |
+| Presence relays | Chosen by rendezvous hashing on the area (4-char geohash, about 40 km): the first 3 healthy ones. Everyone in the same city picks the same relays without coordinating. |
+| Inbox relays | Chosen by rendezvous hashing on the recipient's key, from a pool **disjoint** from the presence pool, so whoever sees your area does not see who you talk to. Each person also declares where they listen. |
+| Presence | Ephemeral event of kind `20777`, published every 20 s with 12-bit proof of work. `g` tags carry 6/5/4-char geohashes (~1 km / ~5 km / ~20–40 km). Content: nickname, description, interests, chosen range, optional availability, entry ticket. No distance is ever shown, to prevent trilateration. |
+| Range | 1, 2, 5, 10 or 20 km. Clients listen to ~1 km cells up to 2 km, ~5 km cells up to 10 km and geohash-4 cells at 20 km. The exact cell distance is filtered on the phone. |
+| Chat | NIP-17: kind 14 inside a NIP-59 seal and gift wrap, NIP-44 encryption. Content is accepted only after "Accept". Each message has a `mid`; the receiver `ack`s it, and the sender retries after 15 s, up to 3 times. |
+| Media | Encrypted with a random AES-256-GCM key and uploaded to Blossom. URL, hash, key, IV and MIME type travel inside the private message. The receiver downloads only from known servers, verifies hash and size, decrypts and checks the real file type. The sender deletes the file once it has been downloaded (after 10 min at the latest). Photos are resized to 2048 px with EXIF removed; MP4/MOV metadata boxes are neutralised; voice messages are Opus/WebM or AAC/MP4, up to 60 s. |
+| Timed media | 10/20/30 s, opened once in full screen and then released from memory. Screenshots cannot be prevented, and the UI says so. |
+| Calls | Direct WebRTC (DTLS-SRTP). Offer and answer (full SDP, no trickle) travel through the encrypted chat. Tiered: 1) no ICE servers at all; 2) optionally 2 random public STUN servers, which only see your IP; 3) never TURN. The other person sees your IP, and the UI says so before calling or answering. |
+| Adaptive video | Each phone only adjusts what it sends ([`adapt.ts`](src/lib/adapt.ts)). Every 2 s it reads the WebRTC stats and picks a step from 720p at 2.5 Mbit/s down to 180p at 100 kbit/s via `RTCRtpSender.setParameters`. It steps down fast and back up slowly, and audio gets high priority. |
+| Groups | No group server and no shared key: every message is a NIP-17 envelope sent to each member, with per-member acks. The creator keeps a versioned member list (`g-mem`). If they leave, the first remaining member in join order takes over, computed the same way by everyone. |
+| Group calls | Full mesh: one direct connection per pair; the lower key makes the offer. Presence is announced with `gc-in`. Each pair can retry with STUN separately. Video uses transceivers negotiated up front, so the camera toggles via `replaceTrack` without renegotiating. Design notes: [`docs/CHIAMATE-DI-GRUPPO.md`](docs/CHIAMATE-DI-GRUPPO.md) (Italian). |
+| Zone board & open groups | Public events (kind `7720`) with 16-bit PoW, zone `g` tags and NIP-40 expiration. They are shown only within mutual range, and authors can delete their own posts with NIP-09. |
+| Reports | NIP-56 (kind `1984`) events with zone tags, 16-bit PoW and 24 h expiry. Each client counts distinct reporters itself; from 2 upward a warning is shown. Nobody is hidden. |
+| Traces in places | Messages (up to 280 chars, 1/3/7 days) left at an exact spot: a geohash-8 cell (~38 × 19 m). The event (kind `7721`, 16-bit PoW, NIP-40 expiry) carries no position: only an `x` tag = hash of the cell, and the text AES-GCM-encrypted with a key derived from the cell ([`spots.ts`](src/lib/spots.ts)). Readable from your own cell and the 8 around it (~100 m). Found traces are kept in a collection on the device. Not truly secret: someone who knows the scheme can try every cell in an area. |
+| Beacon | Full-screen symbol plus two fixed colours for the pair, and a background that changes colour once per second (below the photosensitive-epilepsy risk threshold), identical on both phones. Everything derives from the NIP-44 conversation key, which both sides compute on their own; only an on/off `faro` notice travels over the network. Screen kept awake with the Wake Lock API. |
+| 5-minute roulette | "Surprise me" adds `rl` to your presence for 3 minutes. Every 20 s (a "round") each seeker sorts all seekers' keys by hash(key + round) and pairs with its neighbour in that order ([`roulette.ts`](src/lib/roulette.ts)): no arbiter. The chat opens only if the pairing is mutual (`rl` sent both ways, with the profile). It lasts 5 minutes; then both choose Continue or Close (`rl-k`), and without two yeses it closes. |
+| Trust | No device fingerprinting. Instead: 1) an **entry ticket** per identity, an 18-bit proof of work on the key computed in a Web Worker ([`ticket.ts`](src/lib/ticket.ts)); 2) an optional **identity with reputation** that survives "Deactivate"; 3) **in-person vouches**, NIP-32 labels (kind `1985`, namespace `duepassiqui`, 16-bit PoW) published after a code check and counted per distinct author, with vouches from people *you* met counted separately; 4) "New" badge and filters; 5) **local block memory** (180 days, never leaves the device) with a similar-profile warning ([`identity.ts`](src/lib/identity.ts)). |
+| Persistence | With "Remember chats" on, the key, chats and pending items are kept in `localStorage`, so you can close the browser and resume later. Media and timed content are never stored. |
+| Notifications | Local only, with no push server. They work only while the system keeps the app alive. |
+| Ads & consent | Altervista banner inside a sandboxed iframe with no `allow-same-origin`, so it cannot reach the app's storage or DOM. Iubenda consent; ads load only after a choice. |
+| SEO | Static crawlable content in `index.html` that the app replaces on start, plus schema.org data, it/en guide pages, `robots.txt` and `sitemap.xml`. |
 
-Parametri e liste di relay/server in [src/lib/config.ts](src/lib/config.ts), scelta e verifica relay in [src/lib/relays.ts](src/lib/relays.ts), foto in [src/lib/blossom.ts](src/lib/blossom.ts), protocollo in [src/lib/protocol.ts](src/lib/protocol.ts), logica in [src/lib/session.ts](src/lib/session.ts).
+Code map:
+- [`src/lib/session.ts`](src/lib/session.ts): core logic.
+- [`src/lib/protocol.ts`](src/lib/protocol.ts): payloads and validation.
+- [`src/lib/relays.ts`](src/lib/relays.ts): relay selection.
+- [`src/lib/blossom.ts`](src/lib/blossom.ts): encrypted media.
+- [`src/lib/calls.ts`](src/lib/calls.ts) and [`src/lib/groupCalls.ts`](src/lib/groupCalls.ts): calls.
+- [`src/ui/`](src/ui): React UI.
+- [`src/three/`](src/three): three.js scenes.
 
-## Chi vede cosa
+## Who sees what
 
-| Chi | Vede | Non vede |
+| Who | Sees | Does not see |
 |---|---|---|
-| Relay di presenza | IP, zona di ~1 km, nickname, descrizione | Con chi parli |
-| Relay inbox | IP, chiave temporanea del destinatario, pacchetti cifrati | Zona, mittente, contenuti |
-| Server Blossom | IP di chi carica e di chi scarica, dato cifrato | Contenuto della foto |
-| L'altra persona | Quello che scrivi o condividi; il tuo IP solo durante una chiamata | Il tuo IP (fuori dalle chiamate) |
-| Chi usa il tuo dispositivo | Con "Ricorda le chat" attivo: chat salvate e chiave temporanea | Foto, video, contenuti a tempo |
-| Rete pubblicitaria (Altervista/Google) | IP, sito, dispositivo; con il consenso, profilazione pubblicitaria | Chat, chiave, posizione, nickname |
-| Iubenda (se attivo) | IP, scelte sul consenso; tecnicamente potrebbe leggere la pagina | — |
+| Presence relays | IP, ~1 km area, nickname, description | Who you talk to |
+| Inbox relays | IP, recipient's temporary key, encrypted packets | Area, sender, content |
+| Blossom servers | Uploader and downloader IPs, encrypted data | Media content |
+| The other person | What you write or share; your IP only during a call | Your IP outside calls |
+| Someone using your device | With "Remember chats" on: saved chats and the temporary key | Photos, videos, timed content |
+| Ad network | IP, site, device; with consent, ad profiling | Chats, key, location, nickname |
 
-## Limiti noti
+## Known limitations
 
-- I relay vedono l'IP: dal browser non si può nascondere. Usare VPN o Tor.
-- Il relay su cui pubblichi la presenza conosce la tua zona di ~1 km: è il prezzo di farsi trovare.
-- Le liste `PRESENCE_POOL` / `INBOX_POOL` devono essere uguali per tutti: cambiarle equivale a cambiare protocollo. Se due persone ottengono esiti diversi dalla verifica dei relay (rete locale che ne blocca uno), possono finire su relay diversi; i relay di comunità aggiunti a mano sono usati sempre.
-- Visibile solo con l'app aperta: niente background né notifiche push.
-- Il blocco vale solo per la sessione (le chiavi cambiano a ogni attivazione).
-- Nessuna mesh Bluetooth (non disponibile sul web). Per averla: incapsulare con Capacitor.
-- Fiducia nel codice servito: pubblicare la build statica su IPFS con hash verificabile.
+- Relays see your IP address; a browser cannot hide it. Use a VPN or Tor.
+- The presence relay knows your ~1 km area: that is the price of being findable.
+- `PRESENCE_POOL` / `INBOX_POOL` must be identical for everyone. Changing them is a protocol change.
+- You are visible only while the app is open; there is no push when it is closed.
+- Identities are free. Proof of work slows down throwaway identities, fake vouches and fake reports, but does not prevent them. Vouches from people you know count more.
+- No Bluetooth mesh, since the web platform does not offer it.
+- You trust the code being served. Publishing the static build on IPFS with a verifiable hash helps.
+
+## Contributing
+
+Issues and pull requests are welcome. Please keep the core requirement: **everything decentralized**, with no app servers, no media servers and no TURN. Run `npx tsc -b` and `npm run lint` before submitting.
+
+## License
+
+[GPL-3.0-or-later](LICENSE) © DuePassiQui contributors.
+
+Production dependencies use GPL-compatible licenses: MIT (React, three.js, @noble, @scure, ngeohash) and Unlicense (nostr-tools). The Workbox runtime in the service worker is MIT. External services are loaded separately and are not part of this code: Iubenda, the Altervista banner, the GIPHY API, Nostr relays, Blossom and STUN servers.

@@ -35,6 +35,8 @@ export type Presence = Profile & {
   ticket?: boolean
   /** Identità con reputazione: la stessa chiave nelle sessioni successive. */
   rep?: boolean
+  /** Ha premuto "Sorprendimi": cerca qualcuno per la roulette. */
+  rl?: boolean
 }
 
 /**
@@ -56,11 +58,11 @@ export type Radius = (typeof RADIUS_OPTIONS)[number]
 export const isRadius = (x: unknown): x is Radius => (RADIUS_OPTIONS as readonly unknown[]).includes(x)
 
 /** `r`: distanza scelta (km). Serve a chi riceve per applicare la visibilità reciproca. */
-export function presenceContent(p: Profile, radius: Radius, inbox: string[], av?: Availability | null, vc = 0, tk?: string, rep = false): string {
+export function presenceContent(p: Profile, radius: Radius, inbox: string[], av?: Availability | null, vc = 0, tk?: string, rep = false, rl = false): string {
   const a = av && av.until > Date.now() ? { av: { k: av.k, u: Math.floor(av.until / 1000) } } : {}
   // vc: persone che mi hanno incontrato di persona in questa sessione (dichiarato da me, non verificabile).
   const v = vc > 0 ? { vc: Math.min(vc, 99) } : {}
-  const id = { ...(tk ? { tk } : {}), ...(rep ? { rep: 1 } : {}) }
+  const id = { ...(tk ? { tk } : {}), ...(rep ? { rep: 1 } : {}), ...(rl ? { rl: 1 } : {}) }
   return JSON.stringify({ app: APP_TAG, n: p.nick, d: p.description, t: p.tags, r: radius, ib: inbox, ...a, ...v, ...id })
 }
 
@@ -124,7 +126,8 @@ export function parsePresence(ev: NostrEvent, nowSec: number): Presence | Leave 
     const vc = typeof c.vc === 'number' && Number.isInteger(c.vc) && c.vc > 0 && c.vc < 100 ? { vc: c.vc } : {}
     const ticket = validTicket(ev.pubkey, c.tk) ? { ticket: true } : {}
     const rep = c.rep === 1 ? { rep: true } : {}
-    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000, radius, inbox, ...(av ? { av } : {}), ...vc, ...ticket, ...rep }
+    const rlFlag = c.rl === 1 ? { rl: true } : {}
+    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000, radius, inbox, ...(av ? { av } : {}), ...vc, ...ticket, ...rep, ...rlFlag }
   } catch {
     return null
   }
@@ -182,6 +185,10 @@ export type Payload =
   | { t: 'near-u'; lat: number; lon: number; acc: number; at: number } // posizione durante l'avvicinamento
   | { t: 'ver-c'; code: string } // verifica di persona: il codice letto sul telefono dell'altra persona
   | { t: 'ver-ok'; ok: boolean } // esito della verifica
+  | { t: 'faro'; on: boolean } // ho acceso (o spento) il faro per farmi riconoscere
+  // Roulette: abbinamento reciproco nel giro `slot`, con il profilo (come una richiesta di chat).
+  | { t: 'rl'; slot: number; n: string; d: string; tags: string[]; ib: string[] }
+  | { t: 'rl-k'; keep: boolean } // dopo i 5 minuti: continuo / chiudo
   | { t: 'ack'; mid: string } // messaggio ricevuto
   | { t: 'got'; mid: string } // file scaricato: il mittente può cancellarlo dal server
   | { t: 'seen'; mid: string } // contenuto a tempo aperto (e quindi distrutto)
@@ -343,6 +350,16 @@ export function decodePayload(content: string): Payload | null {
       return typeof c.code === 'string' && /^[0-9]{4}$/.test(c.code) ? { t: 'ver-c', code: c.code } : null
     case 'ver-ok':
       return typeof c.ok === 'boolean' ? { t: 'ver-ok', ok: c.ok } : null
+    case 'faro':
+      return typeof c.on === 'boolean' ? { t: 'faro', on: c.on } : null
+    case 'rl-k':
+      return typeof c.keep === 'boolean' ? { t: 'rl-k', keep: c.keep } : null
+    case 'rl': {
+      if (!isNum(c.slot) || !Number.isInteger(c.slot) || typeof c.n !== 'string' || typeof c.d !== 'string') return null
+      const prof = cleanProfile({ nick: c.n, description: c.d, tags: strList(c.tags) })
+      if (!isValidNick(prof.nick)) return null
+      return { t: 'rl', slot: c.slot, n: prof.nick, d: prof.description, tags: prof.tags, ib: cleanInbox(c.ib) }
+    }
     case 'g-rx':
       return isHex64(c.gid) && isMid(c.mid) && isReaction(c.e) ? { t: 'g-rx', gid: c.gid, mid: c.mid, e: c.e } : null
     case 'g-typ':

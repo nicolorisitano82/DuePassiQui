@@ -198,3 +198,30 @@ export const IconSliders = (p: P) => (
     <circle cx="9" cy="17" r="2.2" />
   </Svg>
 )
+
+/** Scintilla: "Disponibile per". */
+export const IconSparkle = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 3.5c.5 3.6 1.9 5.9 5.5 6.5-3.6.6-5 2.9-5.5 6.5-.5-3.6-1.9-5.9-5.5-6.5 3.6-.6 5-2.9 5.5-6.5Z" />
+    <path d="M18.5 15.5c.2 1.4.8 2.2 2 2.5-1.2.3-1.8 1.1-2 2.5-.2-1.4-.8-2.2-2-2.5 1.2-.3 1.8-1.1 2-2.5Z" />
+  </Svg>
+)
+
+/** Dado: roulette. */
+export const IconDice = (p: P) => (
+  <Svg {...p}>
+    <rect x="4" y="4" width="16" height="16" rx="4.2" />
+    <circle cx="9" cy="9" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="15" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="9" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="9" cy="15" r="1.1" fill="currentColor" stroke="none" />
+  </Svg>
+)
+
+/** Freccia a destra (righe che aprono qualcosa). */
+export const IconChevron = (p: P) => (
+  <Svg {...p}>
+    <path d="m9.5 6 6 6-6 6" />
+  </Svg>
+)

@@ -86,7 +86,7 @@ export function Board({ openChat }: { openChat: (key: string) => void }) {
       <h2 className="section-title">
         {Z.board} <span className="count">{posts.length}</span>
         {!writing && st.cell && (
-          <button className="chip push new-group" onClick={() => setWriting(true)}>
+          <button className="head-action" onClick={() => setWriting(true)}>
             {Z.write}
           </button>
         )}

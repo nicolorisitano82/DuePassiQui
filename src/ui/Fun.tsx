@@ -1,0 +1,250 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useI18n } from '../i18n'
+import { session } from '../lib/session'
+import { beaconColor, beaconSignature } from '../lib/beacon'
+import { MAX_SPOT } from '../lib/config'
+import { ago, useSession, useTick } from './common'
+import { IconDice, IconPin } from './icons'
+
+// ---------- Tracce nei luoghi ----------
+
+export function Spots() {
+  const st = useSession()
+  const { t } = useI18n()
+  const S = t.spots
+  const [open, setOpen] = useState(false)
+  const [showFound, setShowFound] = useState(false)
+  const [text, setText] = useState('')
+  const [days, setDays] = useState(3)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  useTick(30_000)
+  const now = Date.now()
+  const spots = st.spots.filter((x) => x.exp > now)
+
+  const send = async () => {
+    setBusy(true)
+    setMsg(null)
+    const err = await session.leaveSpot(text, days)
+    setBusy(false)
+    if (err) return setMsg({ ok: false, text: err })
+    setText('')
+    setOpen(false)
+    setMsg({ ok: true, text: S.left })
+  }
+
+  return (
+    <section className="spots">
+      <h2 className="section-title">
+        <IconPin size={15} /> {S.title} <span className="count">{spots.length}</span>
+        {!open && (
+          <button className="head-action" onClick={() => (setOpen(true), setMsg(null))}>
+            {S.leave}
+          </button>
+        )}
+      </h2>
+      <p className="muted small spots-hint">{S.hint}</p>
+      {st.spotAcc !== null && st.spotAcc > 60 && <p className="note small">{S.imprecise(st.spotAcc)}</p>}
+
+      {open && (
+        <div className="card spot-compose">
+          <textarea value={text} maxLength={MAX_SPOT} rows={3} placeholder={S.ph} onChange={(e) => setText(e.target.value)} autoFocus />
+          <div className="timer-row">
+            {[1, 3, 7].map((d) => (
+              <button key={d} className={`chip ${days === d ? 'on' : ''}`} onClick={() => setDays(d)}>
+                {S.days(d)}
+              </button>
+            ))}
+          </div>
+          <p className="muted small">{S.privacy}</p>
+          <div className="actions">
+            <button className="ghost" onClick={() => setOpen(false)}>
+              {t.common.cancel}
+            </button>
+            <button className="primary" disabled={!text.trim() || busy} onClick={send}>
+              {busy ? S.locating : S.send}
+            </button>
+          </div>
+        </div>
+      )}
+      {msg && <p className={msg.ok ? 'okmsg' : 'error'}>{msg.text}</p>}
+
+      {spots.length === 0 ? (
+        !open && <p className="muted small spots-empty">{S.none}</p>
+      ) : (
+        spots.map((x) => (
+          <div key={x.id} className="card spot">
+            <p className="spot-text">{x.text}</p>
+            <div className="spot-meta">
+              <span className="muted small">
+                {x.nick}
+                {x.pubkey === session.me && ` (${S.mine})`} · {ago(x.at)}
+              </span>
+              {x.pubkey === session.me ? (
+                <button className="link small" onClick={() => session.deleteSpot(x.id)}>
+                  {S.delete}
+                </button>
+              ) : (
+                <button className="link small" onClick={() => session.hideSpot(x.id)}>
+                  {S.hide}
+                </button>
+              )}
+            </div>
+          </div>
+        ))
+      )}
+
+      {st.found.length > 0 && (
+        <div className="spot-found">
+          <button className="link small" onClick={() => setShowFound((v) => !v)}>
+            {S.found(st.found.length)}
+          </button>
+          {showFound && (
+            <div className="spot-collection">
+              {[...st.found].reverse().map((f) => (
+                <p key={f.id} className="small">
+                  “{f.text}” <span className="muted">— {f.nick}</span>
+                </p>
+              ))}
+              <button className="link small danger" onClick={() => session.forgetFound()}>
+                {S.forget}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+// ---------- Roulette ----------
+
+export function RouletteCard() {
+  const st = useSession()
+  const R = useI18n().t.roulette
+  useTick(3_000)
+  const seeking = st.roulette && st.roulette.until > Date.now()
+  const others = seeking ? session.rouletteSeekers().length : 0
+  if (st.status !== 'online') return null
+  return (
+    <section className={`card action-row ${seeking ? 'on' : ''}`}>
+      <span className={`action-icon dice ${seeking ? 'spin' : ''}`} aria-hidden>
+        <IconDice size={20} />
+      </span>
+      <span className="action-text">
+        <b>{seeking ? R.seeking : R.title}</b>
+        <span>{seeking ? R.others(others) : R.hint}</span>
+      </span>
+      {seeking ? (
+        <button className="pill-btn" onClick={() => session.setRoulette(false)}>
+          {R.cancel}
+        </button>
+      ) : (
+        <button className="pill-btn tinted" onClick={() => session.setRoulette(true)}>
+          {R.start}
+        </button>
+      )}
+    </section>
+  )
+}
+
+const mmss = (ms: number) => {
+  const s = Math.max(0, Math.ceil(ms / 1000))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+/** Nella chat della roulette: tempo rimasto, poi la scelta se continuare. */
+export function RouletteBar({ pubkey }: { pubkey: string }) {
+  const st = useSession()
+  const R = useI18n().t.roulette
+  useTick(1_000)
+  const r = st.convs[pubkey]?.roulette
+  if (!r) return null
+  const left = r.until - Date.now()
+  if (left > 0) {
+    return (
+      <div className={`roulette-bar ${left < 60_000 ? 'soon' : ''}`}>
+        <span className="with-icon"><IconDice size={15} /> {R.left(mmss(left))}</span>
+        <span className="roulette-progress" style={{ width: `${(left / (5 * 60_000)) * 100}%` }} />
+      </div>
+    )
+  }
+  return (
+    <div className="roulette-bar decide">
+      <span className="grow">{r.mine ? R.waiting : R.decide}</span>
+      {!r.mine && (
+        <>
+          <button className="chip" onClick={() => session.rouletteKeep(pubkey, false)}>
+            {R.stop}
+          </button>
+          <button className="chip answer" onClick={() => session.rouletteKeep(pubkey, true)}>
+            {R.keep}
+          </button>
+        </>
+      )}
+    </div>
+  )
+}
+
+// ---------- Faro ----------
+
+/** Avviso nella chat: l'altra persona ha acceso il faro. */
+export function BeaconBanner({ pubkey, onOpen }: { pubkey: string; onOpen: () => void }) {
+  const st = useSession()
+  const B = useI18n().t.beacon
+  useTick(10_000)
+  const until = st.beacons[pubkey]
+  if (!until || until < Date.now()) return null
+  return (
+    <div className="beacon-banner">
+      <span className="grow">✦ {B.peerBanner(st.convs[pubkey]?.profile.nick ?? '—')}</span>
+      <button className="chip answer" onClick={onOpen}>
+        {B.open}
+      </button>
+    </div>
+  )
+}
+
+/** Schermo intero con i colori comuni: luminoso, sveglio, una variazione al secondo. */
+export function BeaconScreen({ pubkey, onClose }: { pubkey: string; onClose: () => void }) {
+  const B = useI18n().t.beacon
+  const seed = useMemo(() => session.beaconSeedFor(pubkey), [pubkey])
+  const sig = useMemo(() => (seed ? beaconSignature(seed) : null), [seed])
+  const [now, setNow] = useState(Date.now())
+
+  useEffect(() => {
+    // Allineato all'inizio di ogni secondo, così i due telefoni cambiano insieme.
+    let timer: ReturnType<typeof setTimeout>
+    const tick = () => {
+      setNow(Date.now())
+      timer = setTimeout(tick, 1000 - (Date.now() % 1000) + 5)
+    }
+    tick()
+    session.setBeacon(pubkey, true)
+    let lock: { release: () => Promise<void> } | null = null
+    const nav = navigator as Navigator & { wakeLock?: { request: (t: 'screen') => Promise<{ release: () => Promise<void> }> } }
+    nav.wakeLock?.request('screen').then((l) => (lock = l)).catch(() => {})
+    document.documentElement.requestFullscreen?.().catch(() => {})
+    return () => {
+      clearTimeout(timer)
+      session.setBeacon(pubkey, false)
+      void lock?.release().catch(() => {})
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
+    }
+  }, [pubkey])
+
+  if (!seed || !sig) return null
+  const bg = beaconColor(seed, now)
+  return (
+    <div className="beacon" style={{ background: bg }} role="dialog" aria-label={B.title} onClick={onClose}>
+      <div className="beacon-sig" style={{ background: `linear-gradient(135deg, ${sig.a} 0 50%, ${sig.b} 50% 100%)` }}>
+        <span>{sig.symbol}</span>
+      </div>
+      <p className="beacon-text">{B.same}</p>
+      <p className="beacon-small">{B.warn}</p>
+      <button className="beacon-close" onClick={onClose}>
+        {B.close}
+      </button>
+    </div>
+  )
+}
