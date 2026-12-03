@@ -64,6 +64,13 @@ export function startConsent(cfg: SiteConfig['iubenda']) {
     return
   }
 
+  // Iubenda salva la scelta in un cookie sul dominio di secondo livello (.altervista.org).
+  // altervista.org è nella Public Suffix List: il browser rifiuta quel cookie e il banner
+  // ricompare a ogni caricamento. Il cookie va quindi sul dominio esatto del sito.
+  // Il widget conserva una csConfiguration già presente e la fonde con quella del pannello.
+  const iub = (window._iub = window._iub || ([] as unknown as NonNullable<Window['_iub']>)) as { csConfiguration?: Record<string, unknown> }
+  iub.csConfiguration = { ...iub.csConfiguration, localConsentDomainExact: true }
+
   const s = document.createElement('script')
   s.src = iubendaWidgetUrl(cfg.widgetId)
   s.async = true
