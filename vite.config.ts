@@ -17,7 +17,8 @@ export default defineConfig({
       manifest: {
         name: 'DuePassiQui',
         short_name: 'DuePassiQui',
-        description: 'Incontra persone vicine. Anonimo, decentralizzato, cifrato.',
+        description: 'Chat anonima per conoscere persone vicine: senza registrazione, chat e chiamate cifrate.',
+        categories: ['social', 'lifestyle'],
         lang: 'it',
         start_url: './',
         scope: './',

@@ -125,10 +125,12 @@ export function LegalLinks() {
   const { config } = useSite()
   const { t } = useI18n()
   const iub = config.iubenda
-  if (!iub.enabled) return null
   return (
     <nav className="legal" aria-label={t.legal.aria}>
-      {iub.cookiePolicyId > 0 && (
+      <a href={t.legal.guideUrl} target="_blank" rel="noopener">
+        {t.legal.guide}
+      </a>
+      {iub.enabled && iub.cookiePolicyId > 0 && (
         <>
           <a href={privacyPolicyUrl(iub.cookiePolicyId)} target="_blank" rel="noopener noreferrer">
             {t.legal.privacy}
@@ -138,9 +140,11 @@ export function LegalLinks() {
           </a>
         </>
       )}
-      <button className="link" onClick={openConsentPreferences}>
-        {t.legal.prefs}
-      </button>
+      {iub.enabled && (
+        <button className="link" onClick={openConsentPreferences}>
+          {t.legal.prefs}
+        </button>
+      )}
     </nav>
   )
 }

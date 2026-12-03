@@ -19,17 +19,24 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="DuePassiQui" />
     <meta name="referrer" content="no-referrer" />
-    <meta name="description" content="Incontra chi è a due passi da te: senza nomi, senza foto profilo, chat cifrate e nessuna registrazione." />
-    <title>DuePassiQui — incontra chi è a due passi da te</title>
+    <meta name="description" content="Chat anonima per conoscere persone vicine a te: vedi chi è disponibile entro 1–20 km, senza registrazione, senza foto profilo, con chat e chiamate cifrate. Gratis, nel browser." />
+    <title>DuePassiQui — chat anonima per conoscere persone vicine a te</title>
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+    <meta name="keywords" content="conoscere persone vicine, chat anonima, incontrare gente nella tua zona, chat senza registrazione, app per conoscere persone, chat cifrata, nostr" />
+    <meta name="author" content="DuePassiQui" />
     <link rel="canonical" href="https://duepassiqui.altervista.org/" />
+    <link rel="alternate" hreflang="it" href="https://duepassiqui.altervista.org/" />
+    <link rel="alternate" hreflang="en" href="https://duepassiqui.altervista.org/how-it-works.html" />
+    <link rel="alternate" hreflang="x-default" href="https://duepassiqui.altervista.org/" />
 
     <!-- Anteprima nei link condivisi (WhatsApp, Telegram, Facebook, LinkedIn, X…).
          Gli indirizzi devono essere assoluti: se cambia il dominio, aggiornarli qui. -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="DuePassiQui" />
     <meta property="og:locale" content="it_IT" />
+    <meta property="og:locale:alternate" content="en_GB" />
     <meta property="og:url" content="https://duepassiqui.altervista.org/" />
-    <meta property="og:title" content="DuePassiQui — incontra chi è a due passi da te" />
+    <meta property="og:title" content="DuePassiQui — conosci chi è a due passi da te" />
     <meta property="og:description" content="Senza nomi, senza foto profilo. Chat cifrate, nessuna registrazione." />
     <meta property="og:image" content="https://duepassiqui.altervista.org/og-image.jpg" />
     <meta property="og:image:secure_url" content="https://duepassiqui.altervista.org/og-image.jpg" />
@@ -41,9 +48,140 @@
     <meta name="twitter:title" content="DuePassiQui — incontra chi è a due passi da te" />
     <meta name="twitter:description" content="Senza nomi, senza foto profilo. Chat cifrate, nessuna registrazione." />
     <meta name="twitter:image" content="https://duepassiqui.altervista.org/og-image.jpg" />
+    <meta name="twitter:image:alt" content="DuePassiQui: incontra chi è a due passi da te. Anonimo, cifrato, nessuna registrazione." />
+
+    <!-- Dati strutturati (schema.org) per i motori di ricerca. -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://duepassiqui.altervista.org/#website",
+            "url": "https://duepassiqui.altervista.org/",
+            "name": "DuePassiQui",
+            "description": "Chat anonima per conoscere persone vicine, senza registrazione.",
+            "inLanguage": ["it", "en"]
+          },
+          {
+            "@type": "WebApplication",
+            "@id": "https://duepassiqui.altervista.org/#app",
+            "name": "DuePassiQui",
+            "url": "https://duepassiqui.altervista.org/",
+            "description": "Vedi chi è disponibile vicino a te (da 1 a 20 km) e scrivigli in una chat cifrata end-to-end. Nessuna registrazione, nessuna foto profilo, posizione mai condivisa con precisione. Chat di gruppo, foto e video a tempo, chiamate audio e video dirette.",
+            "applicationCategory": "SocialNetworkingApplication",
+            "operatingSystem": "Android, iOS, Windows, macOS, Linux (browser)",
+            "browserRequirements": "Richiede un browser moderno con JavaScript e geolocalizzazione",
+            "inLanguage": ["it", "en"],
+            "isAccessibleForFree": true,
+            "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
+            "image": "https://duepassiqui.altervista.org/og-image.jpg",
+            "screenshot": "https://duepassiqui.altervista.org/og-image.jpg",
+            "featureList": [
+              "Persone disponibili entro 1, 2, 5, 10 o 20 km",
+              "Nessuna registrazione, email o numero di telefono",
+              "Chat cifrate end-to-end",
+              "Chat di gruppo fino a 8 persone",
+              "Foto e video a tempo",
+              "Chiamate audio e video dirette tra telefoni",
+              "Installabile come app (PWA)"
+            ],
+            "isPartOf": { "@id": "https://duepassiqui.altervista.org/#website" }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Serve registrarsi per usare DuePassiQui?",
+                "acceptedAnswer": { "@type": "Answer", "text": "No. Non servono email, numero di telefono né account: scegli un nickname, una breve descrizione e sei visibile a chi è vicino. L'identità è temporanea e si cancella quando ti disattivi." }
+              },
+              {
+                "@type": "Question",
+                "name": "Gli altri vedono dove mi trovo?",
+                "acceptedAnswer": { "@type": "Answer", "text": "No. Esce solo la zona in cui ti trovi, una cella di circa 1 km, mai la posizione precisa, e a nessuno viene mostrata la distanza. La posizione esatta la condividi solo tu, in chat, se e quando vuoi." }
+              },
+              {
+                "@type": "Question",
+                "name": "Le chat sono private?",
+                "acceptedAnswer": { "@type": "Answer", "text": "Sì. Messaggi, foto e video sono cifrati end-to-end sul tuo telefono: i server che li trasportano vedono solo pacchetti cifrati e non sanno chi parla con chi. Le chiamate vanno direttamente da telefono a telefono." }
+              },
+              {
+                "@type": "Question",
+                "name": "Chi posso vedere nella mia zona?",
+                "acceptedAnswer": { "@type": "Answer", "text": "Scegli una distanza tra 1 e 20 km. La visibilità è reciproca: due persone si vedono solo entro la distanza minore tra le due scelte, quindi nessuno ti vede da più lontano di quanto hai deciso." }
+              },
+              {
+                "@type": "Question",
+                "name": "DuePassiQui è gratis? Va scaricata?",
+                "acceptedAnswer": { "@type": "Answer", "text": "È gratuita e funziona nel browser di telefono e computer. Se vuoi puoi installarla sulla schermata Home come un'app, senza passare dagli store." }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+    <!-- Stile del contenuto statico qui sotto: visibile solo finché l'app non parte (o senza JavaScript). -->
+    <style>
+      .seo { max-width: 680px; margin: 0 auto; padding: 40px 20px 60px; font: 16px/1.55 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1d1d1f; }
+      .seo h1 { font-size: 32px; line-height: 1.15; letter-spacing: -0.02em; margin: 0 0 12px; }
+      .seo h2 { font-size: 21px; margin: 32px 0 8px; }
+      .seo h3 { font-size: 17px; margin: 18px 0 4px; }
+      .seo p, .seo li { color: #3a3a3c; }
+      .seo a { color: #e2553d; }
+      @media (prefers-color-scheme: dark) { .seo { color: #f5f5f7; } .seo p, .seo li { color: #c7c7cc; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Contenuto per motori di ricerca e per chi non ha JavaScript: l'app lo sostituisce appena parte. -->
+    <div id="root">
+      <main class="seo">
+        <h1>DuePassiQui: conosci chi è a due passi da te</h1>
+        <p>
+          Chat anonima per conoscere persone vicine. Apri l'app, scegli un nickname e vedi chi è disponibile
+          nella tua zona, entro 1, 2, 5, 10 o 20 km. Niente registrazione, niente foto profilo, niente numero di
+          telefono: solo un nickname, due righe su di te e i tuoi interessi.
+        </p>
+
+        <h2>Come funziona</h2>
+        <ol>
+          <li><strong>Ti presenti</strong> con un nickname, una breve descrizione e qualche interesse.</li>
+          <li><strong>Vedi chi è vicino</strong> e disponibile in questo momento, entro la distanza che scegli.</li>
+          <li><strong>Mandi una richiesta</strong>: se l'altra persona accetta, si apre una chat privata e cifrata.</li>
+          <li><strong>Vi incontrate</strong>, se vi va: puoi condividere la posizione per 30 minuti, solo con chi vuoi.</li>
+        </ol>
+
+        <h2>Privacy prima di tutto</h2>
+        <ul>
+          <li><strong>Posizione mai precisa:</strong> agli altri arriva solo la zona (circa 1 km), mai dove sei esattamente, e nessuna distanza.</li>
+          <li><strong>Chat cifrate end-to-end:</strong> messaggi, foto e video si cifrano sul telefono; nessuno nel mezzo può leggerli.</li>
+          <li><strong>Identità temporanea:</strong> con "Disattiva" chiave e chat vengono cancellate.</li>
+          <li><strong>Decentralizzata:</strong> nessun server centrale con i tuoi dati. I messaggi viaggiano su relay pubblici del protocollo Nostr.</li>
+        </ul>
+
+        <h2>Cosa puoi fare</h2>
+        <ul>
+          <li>Chat private e chat di gruppo fino a 8 persone</li>
+          <li>Foto, video e GIF, anche a tempo: si distruggono dopo l'apertura</li>
+          <li>Chiamate vocali e videochiamate dirette da telefono a telefono, e chiamate di gruppo</li>
+          <li>Notifiche e installazione sulla schermata Home come un'app</li>
+          <li>Italiano e inglese</li>
+        </ul>
+
+        <h2>Domande frequenti</h2>
+        <h3>Serve registrarsi?</h3>
+        <p>No. Non servono email, numero di telefono né account.</p>
+        <h3>Gli altri vedono dove mi trovo?</h3>
+        <p>No: solo la zona di circa 1 km. La posizione precisa la mandi tu, in chat, se vuoi.</p>
+        <h3>Chi mi vede?</h3>
+        <p>La visibilità è reciproca: due persone si vedono solo entro la distanza minore tra le due scelte.</p>
+        <h3>È gratis?</h3>
+        <p>Sì, e funziona nel browser di telefono e computer, senza scaricare nulla dagli store.</p>
+
+        <p><a href="./come-funziona.html">Guida completa: come funziona DuePassiQui</a> · <a href="./how-it-works.html" hreflang="en">English</a></p>
+        <noscript><p><strong>Per usare DuePassiQui attiva JavaScript nel browser.</strong></p></noscript>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

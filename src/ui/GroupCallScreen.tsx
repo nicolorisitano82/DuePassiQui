@@ -1,10 +1,10 @@
 import { useCallback, useState, useSyncExternalStore } from 'react'
-import type { GroupCallState } from '../lib/groupCalls'
+import { GROUP_VIDEO_MAX, type GroupCallState } from '../lib/groupCalls'
 import { session } from '../lib/session'
 import { useI18n } from '../i18n'
 import { MeshScene, type MeshPeer } from '../three/MeshScene'
 import { Badge, memberNick, useSession, useTick } from './common'
-import { IconHangup, IconMic, IconMicOff, IconPhone, IconBack, IconSliders } from './icons'
+import { IconHangup, IconMic, IconMicOff, IconPhone, IconBack, IconSliders, IconVideo, IconVideoOff } from './icons'
 import { DeviceSheet } from './Devices'
 import { applySpeaker, useDevices } from '../lib/media'
 
@@ -28,6 +28,19 @@ function PeerAudio({ stream }: { stream: MediaStream }) {
     [stream, out],
   )
   return <audio ref={ref} autoPlay />
+}
+
+/** Video di un riquadro (senza audio: l'audio suona dagli elementi <audio>). */
+function TileVideo({ stream, mirror }: { stream: MediaStream; mirror?: boolean }) {
+  const ref = useCallback(
+    (el: HTMLVideoElement | null) => {
+      if (!el) return
+      if (el.srcObject !== stream) el.srcObject = stream
+      void el.play().catch(() => {})
+    },
+    [stream],
+  )
+  return <video ref={ref} className={mirror ? 'mirror' : ''} autoPlay playsInline muted />
 }
 
 const fmt = (ms: number) => {
@@ -75,6 +88,9 @@ function GroupCallView({ call }: { call: GroupCallState }) {
   const nick = (pk: string) => memberNick(conv, pk)
 
   const others = call.present
+  // Griglia video quando almeno una fotocamera è accesa; altrimenti la scena con le sfere.
+  const videoOn = !!call.camOn || others.some((pk) => call.links[pk]?.cam && call.links[pk]?.stream?.getVideoTracks().length)
+  const canCam = others.length + 1 <= GROUP_VIDEO_MAX
   const peers: MeshPeer[] = others.map((pk) => ({ pk, state: call.links[pk]?.state ?? (call.phase === 'joined' ? 'connecting' : 'waiting') }))
   const connected = peers.filter((p) => p.state === 'connected').length
   const failed = peers.some((p) => p.state === 'failed')
@@ -99,7 +115,22 @@ function GroupCallView({ call }: { call: GroupCallState }) {
       )}
       {devices && <DeviceSheet video={false} onPick={(k, id) => void gc.setDevice(k, id)} onClose={() => setDevices(false)} />}
       <div className="call-top">
-        <MeshScene className="call-scene gcall-scene" me={me} peers={peers} speaking={call.speaking} />
+        {videoOn ? (
+          <div className={`gcall-grid n${Math.min(others.length + 1, 4)}`}>
+            {[me, ...others].map((pk) => {
+              const link = call.links[pk]
+              const stream = pk === me ? (call.camOn ? call.local : undefined) : link?.cam ? link.stream : undefined
+              return (
+                <div key={pk} className={`gcall-tile ${call.speaking.includes(pk) ? 'talk' : ''}`}>
+                  {stream?.getVideoTracks().length ? <TileVideo stream={stream} mirror={pk === me} /> : <Badge pubkey={pk} size={64} />}
+                  <span className="gcall-tile-name">{pk === me ? t.groups.you : nick(pk)}</span>
+                </div>
+              )
+            })}
+          </div>
+        ) : (
+          <MeshScene className="call-scene gcall-scene" me={me} peers={peers} speaking={call.speaking} />
+        )}
         <div className="call-name">{conv.profile.nick}</div>
         <div className="call-status">{status}</div>
         <div className="gcall-people">
@@ -118,6 +149,7 @@ function GroupCallView({ call }: { call: GroupCallState }) {
 
       <div className="call-bottom">
         {(call.phase === 'ringing' || call.phase === 'joining') && <p className="call-note">{L.note}</p>}
+        {call.phase === 'joined' && call.camLimited && <p className="call-note">{L.camOffLimit(GROUP_VIDEO_MAX)}</p>}
 
         {call.phase === 'ringing' && (
           <div className="call-actions two">
@@ -145,6 +177,15 @@ function GroupCallView({ call }: { call: GroupCallState }) {
           <div className="call-actions">
             <button className={`call-btn soft ${call.muted ? 'on' : ''}`} onClick={() => gc.toggleMute()} aria-label={t.call.mute}>
               {call.muted ? <IconMicOff size={26} /> : <IconMic size={26} />}
+            </button>
+            <button
+              className={`call-btn soft ${call.camOn ? '' : 'on'}`}
+              onClick={() => void gc.setCamera(!call.camOn)}
+              disabled={call.phase !== 'joined' || (!call.camOn && !canCam)}
+              aria-label={L.camera}
+              title={!call.camOn && !canCam ? L.camLimit(GROUP_VIDEO_MAX) : L.camera}
+            >
+              {call.camOn ? <IconVideo size={26} /> : <IconVideoOff size={26} />}
             </button>
             <button className="call-btn soft" onClick={() => gc.setMinimized(true)} aria-label={L.minimize} title={L.minimize}>
               <IconBack size={26} />

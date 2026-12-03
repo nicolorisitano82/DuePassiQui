@@ -1,6 +1,6 @@
 import { SimplePool } from 'nostr-tools/pool'
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from 'nostr-tools/pure'
-import { minePow } from 'nostr-tools/nip13'
+import { getPow, minePow } from 'nostr-tools/nip13'
 import * as nip17 from 'nostr-tools/nip17'
 import {
   ACK_TIMEOUT_MS,
@@ -23,6 +23,22 @@ import {
   listenPrecision,
   RELAYS_PER_ROLE,
   RESUME_AFTER_HIDDEN_MS,
+  KIND_REPORT,
+  REPORT_POW,
+  REPORT_TTL_S,
+  REPORT_THRESHOLD,
+  TYPING_SEND_EVERY_MS,
+  TYPING_SHOW_MS,
+  MAX_AUDIO_BYTES,
+  KIND_ZONE,
+  GEOHASH_PRECISION,
+  ZONE_POW,
+  MAX_POST,
+  POST_EVERY_MS,
+  OPEN_GROUP_TTL_S,
+  OPEN_GROUP_REFRESH_MS,
+  NEAR_TTL_MS,
+  NEAR_SEND_MS,
 } from './config'
 import { deleteUploaded, downloadDecrypt, isAllowedBlobUrl, uploadEncrypted, type Uploaded } from './blossom'
 import { areaOf, cellDistanceKm, cellOf, preciseFix, watchFix, type Fix } from './geo'
@@ -30,6 +46,8 @@ import { compressPhoto, prepareGif, preparePhoto } from './image'
 import { prepareVideo, probeVideo } from './video'
 import {
   cleanGroupName,
+  cleanInbox,
+  cleanNick,
   cleanProfile,
   decodePayload,
   encodePayload,
@@ -39,8 +57,15 @@ import {
   isRadius,
   isValidNick,
   isVideoMime,
+  isAudioMime,
   GIF_MIME,
+  cleanPlace,
+  MAX_VOICE_S,
+  REACTIONS,
+  type Availability,
+  type AvailabilityKind,
   type ContentPayload,
+  type Reaction,
   type GroupMember,
   type GroupPayload,
   type Radius,
@@ -59,7 +84,11 @@ import { tr } from '../i18n'
 
 export type Delivery = 'sending' | 'sent' | 'delivered' | 'failed'
 type From = 'me' | 'them'
-type Base = { id: string; at: number; author?: string } // author: chi ha scritto (solo nei gruppi)
+/**
+ * author: chi ha scritto (solo nei gruppi). reactions: chiave di chi reagisce → emoji (una a testa;
+ * la mia è sotto la mia chiave).
+ */
+type Base = { id: string; at: number; author?: string; reactions?: Record<string, string> }
 
 export type Msg =
   | (Base & { from: From; kind: 'text'; text: string; delivery?: Delivery })
@@ -67,7 +96,7 @@ export type Msg =
   | (Base & {
       from: From
       kind: 'media'
-      media: 'image' | 'video'
+      media: 'image' | 'video' | 'audio'
       state: 'loading' | 'ready' | 'failed'
       url?: string // object URL o data URL (assente per i contenuti a tempo già visti)
       progress?: number // 0..1 durante lo scaricamento
@@ -80,6 +109,16 @@ export type Msg =
       seen?: boolean // chi invia: l'altra persona ha aperto il contenuto a tempo
       delivery?: Delivery
     })
+  | (Base & {
+      from: From
+      kind: 'meet' // "Ci vediamo qui": proposta d'incontro
+      place: string
+      meetAt: number // ora dell'incontro (ms)
+      lat?: number
+      lon?: number
+      answers: Record<string, boolean> // chiave → accetta / non può
+      delivery?: Delivery
+    })
   | (Base & { from: 'system'; kind: 'text'; text: string })
 
 export type ConvStatus = 'outgoing' | 'incoming' | 'active' | 'declined' | 'closed'
@@ -89,6 +128,8 @@ export type ConvStatus = 'outgoing' | 'incoming' | 'active' | 'declined' | 'clos
  * invia a tutti con una versione crescente `v`. `invited`: inviti in attesa (solo per l'admin).
  */
 export type GroupInfo = {
+  /** Gruppo aperto a chi è in zona: si entra senza invito finché c'è posto. */
+  open?: boolean
   admin: string
   v: number
   members: GroupMember[]
@@ -99,6 +140,8 @@ export type GroupInfo = {
 export type Conv = {
   /** Chiave della conversazione: la chiave dell'altra persona, o l'id del gruppo. */
   pubkey: string
+  /** Verifica di persona riuscita (codice a 4 cifre letto sull'altro telefono). */
+  verified?: boolean
   group?: GroupInfo
   status: ConvStatus
   profile: Profile
@@ -137,12 +180,50 @@ export type State = {
   nickSuffix: string | null
   nickClash: string | null // il nickname che era già usato (per avvisare)
   savedChats: number // chat salvate in attesa di essere riprese (schermata iniziale)
+  /** "Disponibile per": annunciato con la presenza finché non scade. */
+  available: Availability | null
+  /** Chi sta scrivendo: conversazione → chiave → fino a quando (ms). Non salvato. */
+  typing: Record<string, Record<string, number>>
+  /** Segnalazioni in zona: chiave segnalata → numero di persone diverse che l'hanno segnalata. */
+  reports: Record<string, number>
+  /** Chiavi che ho segnalato io (per non farlo due volte). */
+  reported: string[]
+  /** Avvicinamento in tempo reale, per chat (non salvato). */
+  approach: Record<string, Approach>
+  /** Bacheca di zona: messaggi pubblici entro la distanza reciproca, dal più recente. */
+  board: BoardPost[]
+  /** Gruppi aperti annunciati in zona. */
+  zoneGroups: Record<string, ZoneGroup>
+}
+
+export type BoardPost = { id: string; pubkey: string; nick: string; text: string; at: number; exp: number }
+export type ZoneGroup = { gid: string; name: string; admin: string; count: number; at: number; exp: number; inbox: string[] }
+
+/**
+ * Avvicinamento: entrambi accettano, poi ognuno manda la propria posizione ogni ~10 s per 15 min.
+ * L'interfaccia mostra solo la distanza arrotondata e se ci si avvicina, mai coordinate o mappa.
+ */
+export type Approach = {
+  phase: 'asking' | 'incoming' | 'active'
+  exp: number
+  dist?: number // metri
+  acc?: number // incertezza combinata (m)
+  trend?: 'closer' | 'further' | null
+  updatedAt?: number
 }
 
 const EMPTY_NET: Net = { checked: 0, healthy: 0, presence: [], listen: [], inbox: [] }
 const PREFS_KEY = 'duepassiqui.prefs'
 
-type Prefs = { profile: Profile; extraRelays: string[]; remember: boolean; radius: Radius }
+type Prefs = { profile: Profile; extraRelays: string[]; remember: boolean; radius: Radius; available?: Availability | null }
+
+const AV_KINDS: readonly string[] = ['coffee', 'drink', 'food', 'walk', 'sport', 'chat']
+const loadAv = (x: unknown): Availability | null => {
+  const a = x as { k?: unknown; until?: unknown } | null
+  return a && typeof a.k === 'string' && AV_KINDS.includes(a.k) && typeof a.until === 'number' && a.until > Date.now()
+    ? { k: a.k as AvailabilityKind, until: a.until }
+    : null
+}
 
 function loadPrefs(): Prefs {
   try {
@@ -158,6 +239,7 @@ function loadPrefs(): Prefs {
         extraRelays: Array.isArray(p.extraRelays) ? p.extraRelays : [],
         remember: p.remember !== false,
         radius: isRadius(p.radius) ? p.radius : DEFAULT_RADIUS_KM,
+        available: loadAv(p.available),
       }
     }
   } catch {
@@ -200,6 +282,26 @@ const randomHex = (bytes: number) =>
   Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
 
 let msgCounter = 0
+export type ReportReason = 'spam' | 'harass' | 'fake' | 'other'
+
+/** Distanza in metri tra due punti (haversine). */
+function distanceM(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
+  const R = 6_371_000
+  const toRad = (d: number) => (d * Math.PI) / 180
+  const dLat = toRad(b.lat - a.lat)
+  const dLon = toRad(b.lon - a.lon)
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLon / 2) ** 2
+  return 2 * R * Math.asin(Math.sqrt(h))
+}
+
+const meetFields = (p: { place: string; at: number; lat?: number; lon?: number }) => ({
+  kind: 'meet' as const,
+  place: p.place,
+  meetAt: p.at,
+  ...(p.lat !== undefined && p.lon !== undefined ? { lat: p.lat, lon: p.lon } : {}),
+  answers: {} as Record<string, boolean>,
+})
+
 const localId = () => `l${Date.now()}-${msgCounter++}`
 const uniq = (xs: string[]) => [...new Set(xs)]
 const isGroupPayload = (p: Payload): p is GroupPayload => p.t.startsWith('g-') || p.t.startsWith('gc-')
@@ -242,6 +344,21 @@ class Session {
   private healthy = new Set<string>()
   private stopGeo: (() => void) | null = null
   private presenceSub: { close: () => void } | null = null
+  private reportSub: { close: () => void } | null = null
+  /** Segnalazioni ricevute: chiave segnalata → chi l'ha segnalata. */
+  private reportsBy = new Map<string, Set<string>>()
+  private typingSentAt = new Map<string, number>()
+  private typingTimer: ReturnType<typeof setTimeout> | undefined
+  private nearWatch: (() => void) | null = null
+  private nearTimer: ReturnType<typeof setInterval> | undefined
+  private myNearFix: (Fix & { at: number }) | null = null
+  private theirNearFix = new Map<string, Fix & { at: number }>()
+  private nearRef = new Map<string, number>() // distanza di riferimento per il verso (m)
+  private verCodes = new Map<string, { code: string; exp: number; tries: number }>()
+  private zoneSub: { close: () => void } | null = null
+  private zoneDelSub: { close: () => void } | null = null
+  private hiddenPosts = new Set<string>()
+  private ogAnnouncedAt = new Map<string, number>()
   private inboxSub: { close: () => void } | null = null
   private timers: number[] = []
   private seen = new Set<string>()
@@ -309,6 +426,13 @@ class Session {
       nickSuffix: null,
       nickClash: null,
       savedChats: prefs.remember ? savedChatCount() : 0,
+      available: prefs.available ?? null,
+      typing: {},
+      reports: {},
+      reported: [],
+      approach: {},
+      board: [],
+      zoneGroups: {},
     }
   }
 
@@ -367,8 +491,8 @@ class Session {
 
   // --- impostazioni ---
   private prefs(): Prefs {
-    const { profile, extraRelays, remember, radius } = this.state
-    return { profile, extraRelays, remember, radius }
+    const { profile, extraRelays, remember, radius, available } = this.state
+    return { profile, extraRelays, remember, radius, available }
   }
 
   /**
@@ -514,6 +638,7 @@ class Session {
     this.timers.push(
       window.setInterval(() => this.publishPresence(), PRESENCE_INTERVAL_MS),
       window.setInterval(() => this.prunePeers(), 5_000),
+      window.setInterval(() => this.pruneZone(), 30_000),
     )
   }
 
@@ -597,6 +722,19 @@ class Session {
     this.stopGeo = null
     this.presenceSub?.close()
     this.presenceSub = null
+    this.reportSub?.close()
+    this.reportSub = null
+    this.stopNearWatch()
+    this.zoneSub?.close()
+    this.zoneSub = null
+    this.zoneDelSub?.close()
+    this.zoneDelSub = null
+    this.ogAnnouncedAt.clear()
+    this.theirNearFix.clear()
+    this.verCodes.clear()
+    this.reportsBy.clear()
+    this.typingSentAt.clear()
+    clearTimeout(this.typingTimer)
     this.inboxSub?.close()
     this.inboxSub = null
     this.timers.forEach((t) => clearInterval(t))
@@ -711,10 +849,13 @@ class Session {
       },
       { onevent: (ev) => this.onPresence(ev) },
     )
+    this.subscribeReports()
+    this.subscribeZone()
   }
 
   private publishPresence(leave = false): Promise<string>[] {
     if (!this.pool || !this.sk || !this.pk || !this.state.cell) return []
+    if (!leave) this.announceOpenGroups()
     this.lastPresenceAt = Date.now()
     const now = Math.floor(Date.now() / 1000)
     const mined = minePow(
@@ -729,7 +870,7 @@ class Session {
           ['t', APP_TAG],
           ['expiration', String(now + Math.ceil(PEER_TTL_MS / 1000))],
         ],
-        content: leave ? leaveContent() : presenceContent(this.publicProfile(), this.state.radius, this.state.net.inbox.filter((u) => INBOX_POOL.includes(u))),
+        content: leave ? leaveContent() : presenceContent(this.publicProfile(), this.state.radius, this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)), this.state.available, this.verifiedCount()),
       },
       POW_DIFFICULTY,
     )
@@ -873,6 +1014,7 @@ class Session {
         if (conv.status !== 'active') return
         this.cancelOutbox(from)
         this.calls.endWith(from)
+        this.dropApproach(from)
         this.updateConv(from, { status: 'closed' })
         this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: tr().sys.closedByPeer })
         return
@@ -892,6 +1034,27 @@ class Session {
         if (u && u.pubkey === from) void this.deleteUpload(p.mid)
         return
       }
+      case 'rx':
+        if (conv.status === 'active') this.applyReaction(from, p.mid, from, p.e)
+        return
+      case 'typ':
+        if (conv.status === 'active') this.noteTyping(from, from, p.at)
+        return
+      case 'meet-r':
+        if (conv.status === 'active') this.applyMeetAnswer(from, p.mid, from, p.ok)
+        return
+      case 'near':
+        if (conv.status === 'active') this.onNear(from, p.on, p.exp)
+        return
+      case 'near-u':
+        if (conv.status === 'active') this.onNearUpdate(from, p)
+        return
+      case 'ver-c':
+        if (conv.status === 'active') this.onVerifyCode(from, p.code)
+        return
+      case 'ver-ok':
+        if (conv.status === 'active') this.onVerifyResult(from, p.ok)
+        return
     }
 
     // Contenuti: solo in chat attive. Conferma sempre (anche i doppioni: l'ack precedente può essersi perso).
@@ -901,7 +1064,9 @@ class Session {
     if (this.seen.has(key)) return
     this.seen.add(key)
 
+    this.clearTyping(from, from)
     if (p.t === 'msg') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'text', text: p.text })
+    if (p.t === 'meet') this.pushMsg(from, { id: p.mid, at, from: 'them', ...meetFields(p), answers: { [from]: true } }) // chi propone c'è
     if (p.t === 'loc') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'loc', lat: p.lat, lon: p.lon, acc: p.acc, exp: p.exp })
     if (p.t === 'img') {
       this.pushMsg(from, {
@@ -914,7 +1079,7 @@ class Session {
   /** `from`: la conversazione (persona o gruppo). `author`: nei gruppi, chi ha inviato il file. */
   private async receiveBlob(from: string, p: Extract<Payload, { t: 'blob' }>, author?: string) {
     const epoch = this.epoch
-    const media = isVideoMime(p.mime) ? 'video' : 'image'
+    const media = isVideoMime(p.mime) ? 'video' : isAudioMime(p.mime) ? 'audio' : 'image'
     this.pushMsg(from, {
       id: p.mid, at: Date.now(), from: 'them', kind: 'media', media, state: 'loading', progress: 0, gif: p.mime === GIF_MIME,
       ...(author ? { author } : {}),
@@ -932,7 +1097,7 @@ class Session {
         if (epoch === this.epoch) this.updateMsg(from, p.mid, { progress: f })
       })
       if (epoch !== this.epoch) return
-      const duration = media === 'video' ? (await probeVideo(blob)).duration : undefined
+      const duration = media === 'video' ? (await probeVideo(blob)).duration : media === 'audio' ? p.dur : undefined
       this.updateMsg(from, p.mid, { state: 'ready', url: this.trackUrl(blob), progress: 1, duration })
       if (author) void this.send(author, { t: 'g-got', gid: from, mid: p.mid })
       else void this.send(from, { t: 'got', mid: p.mid })
@@ -1112,6 +1277,38 @@ class Session {
     }
   }
 
+  /** Messaggio vocale: cifrato e caricato su Blossom come foto e video. Nessun ripiego inline. */
+  async sendVoice(pubkey: string, blob: Blob, duration: number) {
+    if (this.state.convs[pubkey]?.status !== 'active' || !this.sk) return
+    const type = blob.type.split(';')[0]
+    if (!isAudioMime(type) || blob.size > MAX_AUDIO_BYTES) return
+    const sk = this.sk
+    const epoch = this.epoch
+    const plain = new Blob([blob], { type })
+    const mid = randomHex(8)
+    const dur = Math.min(MAX_VOICE_S, Math.round(duration * 10) / 10)
+    this.pushMsg(pubkey, {
+      id: mid, at: Date.now(), from: 'me', kind: 'media', media: 'audio', state: 'loading', url: this.trackUrl(plain), duration: dur, delivery: 'sending',
+    })
+    try {
+      const up = await uploadEncrypted(plain, sk)
+      if (epoch !== this.epoch) return void deleteUploaded(up, sk).catch(() => {})
+      const conv = this.state.convs[pubkey]
+      this.uploads.set(mid, {
+        pubkey, up, expiresAt: Date.now() + BLOB_DELETE_AFTER_MS,
+        timer: setTimeout(() => void this.deleteUpload(mid), BLOB_DELETE_AFTER_MS),
+        ...(conv?.group ? { waiting: new Set(this.otherMembers(conv)) } : {}),
+      })
+      this.updateMsg(pubkey, mid, { state: 'ready' })
+      const { url: link, sha256, size, key, iv, mime } = up
+      this.sendContent(pubkey, { t: 'blob', mid, url: link, sha256, size, key, iv, mime, dur })
+    } catch (e) {
+      if (epoch !== this.epoch) return
+      this.updateMsg(pubkey, mid, { state: 'failed', note: tr().err.voiceNoServer, delivery: 'failed' })
+      console.warn((e as Error).message)
+    }
+  }
+
   // --- stato conversazioni ---
   private setConv(c: Conv) {
     this.set({ convs: { ...this.state.convs, [c.pubkey]: c } })
@@ -1209,6 +1406,7 @@ class Session {
     if (c.group) return this.leaveGroup(pubkey)
     this.cancelOutbox(pubkey)
     this.calls.endWith(pubkey)
+    if (this.state.approach[pubkey]) this.stopApproach(pubkey)
     if (c.status === 'active') void this.send(pubkey, { t: 'bye' })
     const convs = { ...this.state.convs }
     delete convs[pubkey]
@@ -1222,6 +1420,562 @@ class Session {
     const peers = { ...this.state.peers }
     delete peers[pubkey]
     this.set({ blocked: [...this.state.blocked, pubkey], peers })
+  }
+
+  // ---------- Reazioni, "sta scrivendo", proposte d'incontro ----------
+
+  /** Reazione a un messaggio (stessa emoji di nuovo = tolta). Va a tutti, senza conferma. */
+  react(key: string, mid: string, e: Reaction) {
+    const c = this.state.convs[key]
+    const m = c?.messages.find((x) => x.id === mid)
+    if (!c || !m || m.from === 'system' || c.status !== 'active' || !this.pk) return
+    const next: Reaction | '' = m.reactions?.[this.pk] === e ? '' : e
+    this.applyReaction(key, mid, this.pk, next)
+    if (c.group) this.toMembers(c, { t: 'g-rx', gid: key, mid, e: next })
+    else void this.send(key, { t: 'rx', mid, e: next })
+  }
+
+  private applyReaction(key: string, mid: string, who: string, e: string) {
+    const m = this.state.convs[key]?.messages.find((x) => x.id === mid)
+    if (!m || m.from === 'system') return
+    if (e && !(REACTIONS as readonly string[]).includes(e)) return
+    const reactions = { ...(m.reactions ?? {}) }
+    if (e) reactions[who] = e
+    else delete reactions[who]
+    this.updateMsg(key, mid, { reactions })
+  }
+
+  /**
+   * Sto scrivendo: al massimo un avviso ogni 4 s per conversazione. Ogni avviso è una busta
+   * cifrata come un messaggio, quindi si manda solo mentre si scrive davvero.
+   */
+  typing(key: string) {
+    const c = this.state.convs[key]
+    if (!c || c.status !== 'active') return
+    const now = Date.now()
+    if (now - (this.typingSentAt.get(key) ?? 0) < TYPING_SEND_EVERY_MS) return
+    this.typingSentAt.set(key, now)
+    if (c.group) this.toMembers(c, { t: 'g-typ', gid: key, at: now })
+    else void this.send(key, { t: 'typ', at: now })
+  }
+
+  private noteTyping(key: string, who: string, at: number) {
+    // I relay ripetono le buste vecchie quando ci si ricollega: si ignorano gli avvisi non recenti.
+    if (Math.abs(Date.now() - at) > 10_000) return
+    const until = Date.now() + TYPING_SHOW_MS
+    this.set({ typing: { ...this.state.typing, [key]: { ...(this.state.typing[key] ?? {}), [who]: until } } })
+    clearTimeout(this.typingTimer)
+    this.typingTimer = setTimeout(() => this.pruneTyping(), TYPING_SHOW_MS + 100)
+  }
+
+  private clearTyping(key: string, who: string) {
+    if (!this.state.typing[key]?.[who]) return
+    const t = { ...this.state.typing[key] }
+    delete t[who]
+    this.set({ typing: { ...this.state.typing, [key]: t } })
+  }
+
+  private pruneTyping() {
+    const now = Date.now()
+    let next = Infinity
+    const typing: State['typing'] = {}
+    for (const [k, m] of Object.entries(this.state.typing)) {
+      const live = Object.fromEntries(Object.entries(m).filter(([, u]) => u > now))
+      if (Object.keys(live).length) typing[k] = live
+      for (const u of Object.values(live)) next = Math.min(next, u)
+    }
+    this.set({ typing })
+    if (next !== Infinity) this.typingTimer = setTimeout(() => this.pruneTyping(), next - now + 100)
+  }
+
+  /** "Ci vediamo qui": luogo, ora e (se scelto) la posizione attuale come punto sulla mappa. */
+  async proposeMeet(key: string, place: string, inMinutes: number, withPosition: boolean) {
+    const c = this.state.convs[key]
+    const name = cleanPlace(place)
+    if (!c || c.status !== 'active' || !name || !this.pk) return
+    let pos: { lat?: number; lon?: number } = {}
+    if (withPosition) {
+      try {
+        const fix = await preciseFix()
+        pos = { lat: fix.lat, lon: fix.lon }
+      } catch (e) {
+        this.pushMsg(key, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().sys.locationUnavailable((e as Error).message) })
+        return
+      }
+    }
+    const mid = randomHex(8)
+    const at = Date.now() + inMinutes * 60_000
+    const payload = { t: 'meet' as const, mid, place: name, at, ...pos }
+    this.pushMsg(key, { id: mid, at: Date.now(), from: 'me', ...meetFields(payload), answers: { [this.pk]: true }, delivery: 'sending' })
+    this.sendContent(key, payload)
+  }
+
+  /** Accetto / non posso. Si può cambiare idea finché l'incontro non è passato. */
+  answerMeet(key: string, mid: string, ok: boolean) {
+    const c = this.state.convs[key]
+    const m = c?.messages.find((x) => x.id === mid)
+    if (!c || !m || m.kind !== 'meet' || c.status !== 'active' || !this.pk) return
+    this.applyMeetAnswer(key, mid, this.pk, ok)
+    if (c.group) this.toMembers(c, { t: 'g-meet-r', gid: key, mid, ok })
+    else void this.send(key, { t: 'meet-r', mid, ok })
+  }
+
+  private applyMeetAnswer(key: string, mid: string, who: string, ok: boolean) {
+    const m = this.state.convs[key]?.messages.find((x) => x.id === mid)
+    if (!m || m.kind !== 'meet') return
+    this.updateMsg(key, mid, { answers: { ...m.answers, [who]: ok } })
+  }
+
+  // ---------- Avvicinamento in tempo reale ----------
+  //
+  // Solo nelle chat a due, solo se lo vogliono entrambi, al massimo 15 minuti. La posizione
+  // precisa va cifrata all'altro telefono (come "Invia posizione"); lo schermo mostra solo la
+  // distanza arrotondata e se ci si sta avvicinando.
+
+  private setApproach(key: string, a: Approach | null) {
+    const approach = { ...this.state.approach }
+    if (a) approach[key] = a
+    else delete approach[key]
+    this.set({ approach })
+    this.syncNearWatch()
+  }
+
+  /** Chiedo l'avvicinamento, o accetto quello chiesto dall'altra persona. */
+  askApproach(key: string) {
+    const c = this.state.convs[key]
+    if (!c || c.group || c.status !== 'active') return
+    const cur = this.state.approach[key]
+    if (cur?.phase === 'active' || cur?.phase === 'asking') return
+    if (cur?.phase === 'incoming') {
+      this.setApproach(key, { phase: 'active', exp: cur.exp })
+      this.sys(key, tr().near.started)
+      void this.send(key, { t: 'near', on: true, exp: cur.exp })
+      return
+    }
+    const exp = Date.now() + NEAR_TTL_MS
+    this.setApproach(key, { phase: 'asking', exp })
+    void this.send(key, { t: 'near', on: true, exp })
+  }
+
+  stopApproach(key: string) {
+    const cur = this.state.approach[key]
+    if (!cur) return
+    void this.send(key, { t: 'near', on: false, exp: 0 })
+    this.dropApproach(key)
+    if (cur.phase === 'active') this.sys(key, tr().near.stopped)
+  }
+
+  private dropApproach(key: string) {
+    this.theirNearFix.delete(key)
+    this.nearRef.delete(key)
+    if (this.state.approach[key]) this.setApproach(key, null)
+  }
+
+  private onNear(from: string, on: boolean, exp: number) {
+    const cur = this.state.approach[from]
+    if (!on) {
+      if (cur?.phase === 'active') this.sys(from, tr().near.stoppedByPeer)
+      return this.dropApproach(from)
+    }
+    // Scadenza: al massimo 15 minuti da adesso, qualunque cosa dichiari l'altro telefono.
+    const until = Math.min(exp, Date.now() + NEAR_TTL_MS)
+    if (until <= Date.now()) return
+    if (cur?.phase === 'asking') {
+      this.setApproach(from, { phase: 'active', exp: Math.min(cur.exp, until) })
+      this.sys(from, tr().near.started)
+    } else if (!cur) {
+      this.setApproach(from, { phase: 'incoming', exp: until })
+    }
+  }
+
+  private onNearUpdate(from: string, p: { lat: number; lon: number; acc: number; at: number }) {
+    const cur = this.state.approach[from]
+    if (cur?.phase !== 'active' || Math.abs(Date.now() - p.at) > 30_000) return
+    this.theirNearFix.set(from, { lat: p.lat, lon: p.lon, acc: p.acc, at: p.at })
+    this.updateDistance(from)
+  }
+
+  private updateDistance(key: string) {
+    const cur = this.state.approach[key]
+    const mine = this.myNearFix
+    const theirs = this.theirNearFix.get(key)
+    if (cur?.phase !== 'active' || !mine || !theirs) return
+    const dist = distanceM(mine, theirs)
+    const acc = Math.max(5, Math.min(mine.acc, 500) + Math.min(theirs.acc, 500))
+    // Verso: solo per spostamenti più grandi dell'incertezza (almeno 15 m).
+    const ref = this.nearRef.get(key)
+    let trend = cur.trend ?? null
+    const step = Math.max(15, acc / 2)
+    if (ref === undefined) this.nearRef.set(key, dist)
+    else if (Math.abs(dist - ref) >= step) {
+      trend = dist < ref ? 'closer' : 'further'
+      this.nearRef.set(key, dist)
+    }
+    this.setApproach(key, { ...cur, dist, acc, trend, updatedAt: Date.now() })
+  }
+
+  /** GPS preciso solo mentre almeno un avvicinamento è attivo. */
+  private syncNearWatch() {
+    const active = Object.entries(this.state.approach).filter(([, a]) => a.phase === 'active')
+    if (!active.length) return this.stopNearWatch()
+    if (this.nearWatch) return
+    if (!('geolocation' in navigator)) return
+    const id = navigator.geolocation.watchPosition(
+      (p) => {
+        this.myNearFix = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, at: Date.now() }
+        for (const k of Object.keys(this.state.approach)) this.updateDistance(k)
+      },
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 5_000, timeout: 30_000 },
+    )
+    this.nearWatch = () => navigator.geolocation.clearWatch(id)
+    const tick = () => {
+      const now = Date.now()
+      for (const [k, a] of Object.entries(this.state.approach)) {
+        if (a.exp <= now) {
+          if (a.phase === 'active') this.sys(k, tr().near.expired)
+          this.dropApproach(k)
+          continue
+        }
+        const f = this.myNearFix
+        if (a.phase === 'active' && f && now - f.at < 60_000) void this.send(k, { t: 'near-u', lat: f.lat, lon: f.lon, acc: f.acc, at: now })
+      }
+    }
+    this.nearTimer = setInterval(tick, NEAR_SEND_MS)
+    setTimeout(tick, 1_500) // primo invio appena c'è una posizione
+  }
+
+  private stopNearWatch() {
+    this.nearWatch?.()
+    this.nearWatch = null
+    clearInterval(this.nearTimer)
+    this.nearTimer = undefined
+    this.myNearFix = null
+  }
+
+  // ---------- Verifica di persona ----------
+  //
+  // Chi mostra il codice lo genera a caso (4 cifre, valido 5 minuti, 3 tentativi); l'altra persona
+  // lo legge sullo schermo e lo scrive. Il codice non passa mai dalla rete prima di essere scritto,
+  // quindi indovinarlo a distanza riesce 3 volte su 10.000.
+
+  /** Mostro il mio codice: ne crea uno nuovo. */
+  verifyCode(key: string): string | null {
+    const c = this.state.convs[key]
+    if (!c || c.group || c.status !== 'active') return null
+    const n = crypto.getRandomValues(new Uint32Array(1))[0] % 10_000
+    const code = String(n).padStart(4, '0')
+    this.verCodes.set(key, { code, exp: Date.now() + 5 * 60_000, tries: 0 })
+    return code
+  }
+
+  /** Scrivo il codice letto sull'altro telefono. */
+  submitVerifyCode(key: string, code: string) {
+    const c = this.state.convs[key]
+    if (!c || c.group || c.status !== 'active' || !/^[0-9]{4}$/.test(code)) return
+    void this.send(key, { t: 'ver-c', code })
+  }
+
+  private onVerifyCode(from: string, code: string) {
+    const v = this.verCodes.get(from)
+    if (!v || v.exp < Date.now()) return void this.send(from, { t: 'ver-ok', ok: false })
+    v.tries++
+    const ok = v.code === code
+    if (ok || v.tries >= 3) this.verCodes.delete(from)
+    void this.send(from, { t: 'ver-ok', ok })
+    if (ok) this.markVerified(from)
+  }
+
+  private onVerifyResult(from: string, ok: boolean) {
+    if (ok) this.markVerified(from)
+    else this.sys(from, tr().verify.wrong)
+  }
+
+  private markVerified(key: string) {
+    if (this.state.convs[key]?.verified) return
+    this.updateConv(key, { verified: true })
+    this.sys(key, tr().verify.done)
+    if (this.pool && this.state.cell) this.publishPresence() // conteggio "incontrato di persona" aggiornato
+  }
+
+  /** Persone incontrate di persona in questa sessione (dichiarato nell'annuncio). */
+  verifiedCount() {
+    return Object.values(this.state.convs).filter((c) => c.verified && !c.group).length
+  }
+
+  // ---------- Bacheca di zona e gruppi aperti ----------
+  //
+  // Eventi pubblici firmati con la chiave temporanea, con proof-of-work, scadenza e i tag `g` della
+  // zona: stanno sui relay di presenza e li legge solo chi è entro la distanza reciproca.
+
+  private zoneEvent(content: object, expSec: number, extraTags: string[][] = []) {
+    if (!this.pk || !this.sk || !this.state.cell) return null
+    const cell = this.state.cell
+    const now = Math.floor(Date.now() / 1000)
+    const mined = minePow(
+      {
+        kind: KIND_ZONE,
+        pubkey: this.pk,
+        created_at: now,
+        tags: [
+          ['g', cell],
+          ['g', cell.slice(0, 5)],
+          ['g', cell.slice(0, 4)],
+          ['t', APP_TAG],
+          ['expiration', String(expSec)],
+          ...extraTags,
+        ],
+        content: JSON.stringify({ app: APP_TAG, ...content, r: this.state.radius }),
+      },
+      ZONE_POW,
+    )
+    return finalizeEvent({ kind: mined.kind, created_at: mined.created_at, tags: mined.tags, content: mined.content }, this.sk)
+  }
+
+  private publishZone(ev: NostrEvent) {
+    if (!this.pool) return
+    this.pool.publish(uniq([...this.state.net.presence, ...this.state.net.listen]), ev).forEach((p) => p.catch(() => {}))
+  }
+
+  /** Quanto manca prima di poter scrivere di nuovo in bacheca (ms; 0 = si può). */
+  postWait(): number {
+    let last = 0
+    try {
+      last = Number(localStorage.getItem('duepassiqui.lastPost') ?? 0)
+    } catch {
+      /* ignora */
+    }
+    return Math.max(0, last + POST_EVERY_MS - Date.now())
+  }
+
+  async post(text: string, hours: number): Promise<boolean> {
+    const t = text.trim().slice(0, MAX_POST)
+    if (!t || !this.pool || !this.state.cell || this.postWait() > 0) return false
+    await new Promise((r) => setTimeout(r, 30)) // lascia aggiornare l'interfaccia prima del proof-of-work
+    const exp = Math.floor(Date.now() / 1000) + Math.min(6, Math.max(1, hours)) * 3600
+    const ev = this.zoneEvent({ type: 'post', text: t, n: this.myNick() }, exp)
+    if (!ev) return false
+    try {
+      localStorage.setItem('duepassiqui.lastPost', String(Date.now()))
+    } catch {
+      /* ignora */
+    }
+    this.publishZone(ev)
+    this.onZone(ev)
+    return true
+  }
+
+  /** Cancella un mio messaggio in bacheca (NIP-09). */
+  deletePost(id: string) {
+    const p = this.state.board.find((x) => x.id === id)
+    if (!p || p.pubkey !== this.pk || !this.sk || !this.pool) return
+    const ev = finalizeEvent(
+      { kind: 5, created_at: Math.floor(Date.now() / 1000), tags: [['e', id], ['k', String(KIND_ZONE)]], content: '' },
+      this.sk,
+    )
+    this.publishZone(ev)
+    this.set({ board: this.state.board.filter((x) => x.id !== id) })
+  }
+
+  hidePost(id: string) {
+    this.hiddenPosts.add(id)
+    this.set({ board: this.state.board.filter((x) => x.id !== id) })
+  }
+
+  /** Annuncio dei gruppi aperti che gestisco (al primo giro e poi ogni 4 minuti). */
+  private announceOpenGroups() {
+    if (!this.pk || !this.state.cell) return
+    const now = Date.now()
+    for (const c of Object.values(this.state.convs)) {
+      const g = c.group
+      if (!g?.open || c.status !== 'active' || g.admin !== this.pk) continue
+      if (now - (this.ogAnnouncedAt.get(c.pubkey) ?? 0) < OPEN_GROUP_REFRESH_MS) continue
+      this.ogAnnouncedAt.set(c.pubkey, now)
+      const ev = this.zoneEvent(
+        {
+          type: 'og', gid: c.pubkey, name: c.profile.nick, count: g.members.length,
+          ib: this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)),
+        },
+        Math.floor(now / 1000) + OPEN_GROUP_TTL_S,
+      )
+      if (ev) {
+        this.publishZone(ev)
+        this.onZone(ev)
+      }
+    }
+  }
+
+  /** Chiedo di entrare in un gruppo aperto della zona. */
+  async joinOpenGroup(gid: string) {
+    const z = this.state.zoneGroups[gid]
+    if (!z || !this.pk || this.state.convs[gid]) return
+    this.noteInbox(z.admin, z.inbox)
+    const me = this.meAsMember()
+    this.setConv({
+      pubkey: gid,
+      status: 'outgoing',
+      profile: { nick: z.name, description: '', tags: [] },
+      group: { admin: z.admin, v: 0, members: [], invited: [], open: true },
+      messages: [{ id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().zone.joining }],
+      unread: 0,
+      updatedAt: Date.now(),
+    })
+    if (!(await this.send(z.admin, { t: 'g-join', gid, n: me.n, ib: me.ib }))) this.failNotice(gid)
+  }
+
+  private subscribeZone() {
+    if (!this.pool || !this.state.cell) return
+    this.zoneSub?.close()
+    this.zoneDelSub?.close()
+    const since = Math.floor(Date.now() / 1000) - 6 * 3600
+    const areas = areaOf(this.state.cell, this.state.radius, listenPrecision(this.state.radius))
+    this.zoneSub = this.pool.subscribe(
+      this.state.net.listen,
+      { kinds: [KIND_ZONE], '#t': [APP_TAG], '#g': areas, since },
+      { onevent: (ev) => this.onZone(ev) },
+    )
+    this.zoneDelSub = this.pool.subscribe(
+      this.state.net.listen,
+      { kinds: [5], '#k': [String(KIND_ZONE)], since },
+      { onevent: (ev) => this.onZoneDelete(ev) },
+    )
+  }
+
+  private onZone(ev: NostrEvent) {
+    const now = Math.floor(Date.now() / 1000)
+    if (ev.kind !== KIND_ZONE || getPow(ev.id) < ZONE_POW || this.state.blocked.includes(ev.pubkey)) return
+    if (this.hiddenPosts.has(ev.id) || now - ev.created_at > 6 * 3600 || ev.created_at - now > 60) return
+    if (!ev.tags.some((t) => t[0] === 't' && t[1] === APP_TAG)) return
+    const exp = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1])
+    if (!exp || exp <= now || exp - ev.created_at > 6 * 3600 + 60) return
+    const cell = ev.tags.find((t) => t[0] === 'g' && t[1]?.length === GEOHASH_PRECISION)?.[1]
+    if (!cell || !this.state.cell) return
+    let c: Record<string, unknown>
+    try {
+      c = JSON.parse(ev.content)
+    } catch {
+      return
+    }
+    if (c?.app !== APP_TAG) return
+    // Distanza reciproca, come per la presenza.
+    const radius = isRadius(c.r) ? c.r : DEFAULT_RADIUS_KM
+    if (cellDistanceKm(this.state.cell, cell) > Math.min(this.state.radius, radius)) return
+    if (c.type === 'post' && typeof c.text === 'string' && typeof c.n === 'string') {
+      const text = c.text.trim().slice(0, MAX_POST)
+      const nick = cleanNick(c.n)
+      if (!text || !isValidNick(nick) || this.state.board.some((p) => p.id === ev.id)) return
+      const board = [...this.state.board, { id: ev.id, pubkey: ev.pubkey, nick, text, at: ev.created_at * 1000, exp: exp * 1000 }]
+        .filter((p) => p.exp > Date.now())
+        .sort((a, b) => b.at - a.at)
+        .slice(0, 100)
+      this.set({ board })
+    } else if (c.type === 'og' && typeof c.gid === 'string' && /^[0-9a-f]{64}$/.test(c.gid) && typeof c.name === 'string') {
+      const name = cleanGroupName(c.name)
+      const count = typeof c.count === 'number' ? Math.max(1, Math.min(MAX_GROUP_MEMBERS, Math.floor(c.count))) : 1
+      const prev = this.state.zoneGroups[c.gid]
+      if (!name || (prev && prev.at >= ev.created_at * 1000)) return
+      const z: ZoneGroup = { gid: c.gid, name, admin: ev.pubkey, count, at: ev.created_at * 1000, exp: exp * 1000, inbox: cleanInbox(c.ib) }
+      this.set({ zoneGroups: { ...this.state.zoneGroups, [c.gid]: z } })
+    }
+  }
+
+  private onZoneDelete(ev: NostrEvent) {
+    const ids = ev.tags.filter((t) => t[0] === 'e').map((t) => t[1])
+    const board = this.state.board.filter((p) => !(ids.includes(p.id) && p.pubkey === ev.pubkey))
+    if (board.length !== this.state.board.length) this.set({ board })
+  }
+
+  /** Toglie dalla bacheca e dai gruppi in zona ciò che è scaduto. */
+  private pruneZone() {
+    const now = Date.now()
+    const board = this.state.board.filter((p) => p.exp > now && !this.state.blocked.includes(p.pubkey))
+    const zoneGroups = Object.fromEntries(Object.entries(this.state.zoneGroups).filter(([, z]) => z.exp > now))
+    if (board.length !== this.state.board.length || Object.keys(zoneGroups).length !== Object.keys(this.state.zoneGroups).length) {
+      this.set({ board, zoneGroups })
+    }
+  }
+
+  // ---------- Disponibile per ----------
+
+  /** Cosa mi va di fare adesso, per quante ore (null = niente). Si annuncia subito. */
+  setAvailable(k: AvailabilityKind | null, hours = 1) {
+    const available = k ? { k, until: Date.now() + Math.min(4, Math.max(1, hours)) * 3600_000 } : null
+    this.set({ available })
+    savePrefs(this.prefs())
+    if (this.pool && this.state.cell) this.publishPresence()
+  }
+
+  // ---------- Segnalazioni tra persone vicine ----------
+  //
+  // Nessun moderatore: chi blocca qualcuno può anche segnalarlo a chi è in zona, con un evento
+  // pubblico NIP-56 (kind 1984) firmato dalla propria chiave temporanea, con proof-of-work e
+  // scadenza di 24 ore. Ognuno conta da solo quante persone diverse hanno segnalato una chiave e
+  // mostra un avviso; nessuno viene nascosto. Limite: le chiavi sono gratuite, quindi chi vuole
+  // può crearne più d'una per segnalare (il proof-of-work lo rende solo più lento).
+
+  async report(pubkey: string, reason: ReportReason) {
+    if (!this.pool || !this.sk || !this.pk || !this.state.cell || pubkey === this.pk) return
+    if (this.state.reported.includes(pubkey)) return
+    this.set({ reported: [...this.state.reported, pubkey] })
+    const now = Math.floor(Date.now() / 1000)
+    const cell = this.state.cell
+    const sk = this.sk
+    const relays = uniq([...this.state.net.presence, ...this.state.net.listen])
+    const pool = this.pool
+    // Il calcolo del proof-of-work blocca per un attimo: si lascia prima aggiornare l'interfaccia.
+    await new Promise((r) => setTimeout(r, 30))
+    const mined = minePow(
+      {
+        kind: KIND_REPORT,
+        pubkey: this.pk,
+        created_at: now,
+        tags: [
+          ['p', pubkey, reason],
+          ['g', cell.slice(0, 4)],
+          ['g', cell.slice(0, 5)],
+          ['t', APP_TAG],
+          ['expiration', String(now + REPORT_TTL_S)],
+        ],
+        content: '',
+      },
+      REPORT_POW,
+    )
+    const ev = finalizeEvent({ kind: mined.kind, created_at: mined.created_at, tags: mined.tags, content: mined.content }, sk)
+    pool.publish(relays, ev).forEach((p) => p.catch(() => {}))
+    this.onReport(ev)
+  }
+
+  private subscribeReports() {
+    if (!this.pool || !this.state.cell) return
+    this.reportSub?.close()
+    const areas = uniq(areaOf(this.state.cell, this.state.radius, listenPrecision(this.state.radius)).map((a) => a.slice(0, 4)))
+    this.reportSub = this.pool.subscribe(
+      this.state.net.listen,
+      { kinds: [KIND_REPORT], '#t': [APP_TAG], '#g': areas, since: Math.floor(Date.now() / 1000) - REPORT_TTL_S },
+      { onevent: (ev) => this.onReport(ev) },
+    )
+  }
+
+  private onReport(ev: NostrEvent) {
+    const now = Math.floor(Date.now() / 1000)
+    if (ev.kind !== KIND_REPORT || getPow(ev.id) < REPORT_POW) return
+    if (now - ev.created_at > REPORT_TTL_S || ev.created_at - now > 60) return
+    if (!ev.tags.some((t) => t[0] === 't' && t[1] === APP_TAG)) return
+    const exp = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1])
+    if (exp && exp < now) return
+    const target = ev.tags.find((t) => t[0] === 'p')?.[1]
+    if (!target || !/^[0-9a-f]{64}$/.test(target) || target === ev.pubkey) return
+    const by = this.reportsBy.get(target) ?? new Set<string>()
+    if (by.has(ev.pubkey)) return
+    by.add(ev.pubkey)
+    this.reportsBy.set(target, by)
+    this.set({ reports: { ...this.state.reports, [target]: by.size } })
+  }
+
+  /** Quante persone diverse in zona hanno segnalato questa chiave (0 sotto la soglia). */
+  reportCount(pubkey: string): number {
+    const n = this.state.reports[pubkey] ?? 0
+    return n >= REPORT_THRESHOLD ? n : 0
   }
 
   markRead(pubkey: string) {
@@ -1281,7 +2035,7 @@ class Session {
   }
 
   /** Crea un gruppo e invita le persone scelte. Ritorna l'id del gruppo. */
-  createGroup(name: string, invitees: string[], text = ''): string | null {
+  createGroup(name: string, invitees: string[], text = '', open = false): string | null {
     const n = cleanGroupName(name)
     if (!n || !this.pk) return null
     const gid = randomHex(32)
@@ -1289,12 +2043,13 @@ class Session {
       pubkey: gid,
       status: 'active',
       profile: { nick: n, description: '', tags: [] },
-      group: { admin: this.pk, v: 1, members: [this.meAsMember()], invited: [] },
-      messages: [{ id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().groups.created }],
+      group: { admin: this.pk, v: 1, members: [this.meAsMember()], invited: [], ...(open ? { open: true } : {}) },
+      messages: [{ id: localId(), at: Date.now(), from: 'system', kind: 'text', text: open ? tr().zone.created : tr().groups.created }],
       unread: 0,
       updatedAt: Date.now(),
     })
     for (const pk of invitees.slice(0, MAX_GROUP_MEMBERS - 1)) void this.inviteToGroup(gid, pk, text)
+    if (open) this.announceOpenGroups()
     return gid
   }
 
@@ -1440,7 +2195,8 @@ class Session {
       case 'g-join': {
         if (!g || c.status !== 'active' || g.admin !== this.pk) return
         if (g.members.some((m) => m.pk === from)) return void this.publishMembers(p.gid) // conferma persa: si rimanda
-        if (!g.invited.some((m) => m.pk === from) || g.members.length >= MAX_GROUP_MEMBERS) return
+        // Gruppo aperto: entra chi lo chiede, finché c'è posto. Altrimenti solo chi è stato invitato.
+        if ((!g.open && !g.invited.some((m) => m.pk === from)) || g.members.length >= MAX_GROUP_MEMBERS) return
         this.noteInbox(from, p.ib)
         this.setGroup(p.gid, {
           members: [...g.members, { pk: from, n: p.n, ib: p.ib }],
@@ -1449,6 +2205,7 @@ class Session {
         })
         this.sys(p.gid, T.joined(p.n))
         this.publishMembers(p.gid)
+        if (g.open) this.ogAnnouncedAt.delete(p.gid) // nuovo conteggio nell'annuncio
         return
       }
       case 'g-dec': {
@@ -1471,6 +2228,12 @@ class Session {
           this.groupCalls.endGroup(p.gid)
           this.updateConv(p.gid, { status: 'closed', group: { ...g, v: p.v, members: p.members, admin: p.admin } })
           this.sys(p.gid, T.youWereRemoved)
+          return
+        }
+        if (c.status === 'outgoing' && inside) {
+          // Richiesta di entrare in un gruppo aperto accolta.
+          this.updateConv(p.gid, { status: 'active', profile: { ...c.profile, nick: p.name }, group: { ...g, v: p.v, admin: p.admin, members: p.members } })
+          this.sys(p.gid, T.youJoined)
           return
         }
         if (c.status === 'active') {
@@ -1514,6 +2277,7 @@ class Session {
       case 'gc-out':
       case 'gc-offer':
       case 'gc-ans':
+      case 'gc-cam':
         if (!g || c.status !== 'active' || !isMember || from === this.pk) return
         this.groupCalls.onPayload(p.gid, from, p)
         return
@@ -1526,7 +2290,9 @@ class Session {
         const at = Date.now()
         const x = p.c
         const base = { id: x.mid, at, from: 'them' as const, author: from }
+        this.clearTyping(p.gid, from)
         if (x.t === 'msg') this.pushMsg(p.gid, { ...base, kind: 'text', text: x.text })
+        if (x.t === 'meet') this.pushMsg(p.gid, { ...base, ...meetFields(x), answers: { [from]: true } })
         if (x.t === 'loc') this.pushMsg(p.gid, { ...base, kind: 'loc', lat: x.lat, lon: x.lon, acc: x.acc, exp: x.exp })
         if (x.t === 'img') this.pushMsg(p.gid, { ...base, kind: 'media', media: 'image', state: 'ready', url: x.data, ...(x.ttl ? { ttl: x.ttl } : {}) })
         if (x.t === 'blob') void this.receiveBlob(p.gid, x, from)
@@ -1546,6 +2312,15 @@ class Session {
         if (!u.waiting.size) void this.deleteUpload(p.mid)
         return
       }
+      case 'g-rx':
+        if (g && c.status === 'active' && isMember) this.applyReaction(p.gid, p.mid, from, p.e)
+        return
+      case 'g-typ':
+        if (g && c.status === 'active' && isMember) this.noteTyping(p.gid, from, p.at)
+        return
+      case 'g-meet-r':
+        if (g && c.status === 'active' && isMember) this.applyMeetAnswer(p.gid, p.mid, from, p.ok)
+        return
     }
   }
 }

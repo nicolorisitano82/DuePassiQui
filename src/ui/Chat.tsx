@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { VIEW_TIMERS } from '../lib/config'
-import type { ViewTimer } from '../lib/protocol'
+import { MAX_MEET_PLACE, REACTIONS, type Reaction, type ViewTimer } from '../lib/protocol'
 import type { Tab } from '../App'
 import { session, type Delivery, type Msg } from '../lib/session'
 import { useI18n } from '../i18n'
 import { downloadGif, type Gif } from '../lib/gifs'
 import { GifPicker } from './GifPicker'
+import { ReportSheet, ReportWarn } from './Report'
+import { VoiceBody, VoiceButton } from './Voice'
+import { NearBar, VerifySheet } from './Near'
 import { useGroupCall } from './GroupCallScreen'
 import { WaitScene } from '../three/WaitScene'
 import { useSite } from './site'
@@ -37,6 +40,10 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const [viewing, setViewing] = useState<string | null>(null)
   const [gifOpen, setGifOpen] = useState(false)
   const [membersOpen, setMembersOpen] = useState(false)
+  const [attach, setAttach] = useState<null | 'menu' | 'meet'>(null)
+  const [reporting, setReporting] = useState(false)
+  const [reacting, setReacting] = useState<string | null>(null)
+  const [verifying, setVerifying] = useState(false)
   const { config } = useSite()
   const gcall = useGroupCall()
   useSyncExternalStore(session.groupCalls.subscribe, session.groupCalls.getRev)
@@ -72,6 +79,11 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
     setText('')
   }
 
+  // Chi sta scrivendo (avvisi recenti). Nei gruppi con i nomi.
+  const typers = Object.entries(st.typing[pubkey] ?? {})
+    .filter(([, until]) => until > Date.now())
+    .map(([pk]) => (group ? memberNick(conv, pk) : conv.profile.nick))
+
   const onPick = (f: File | undefined) => {
     if (fileRef.current) fileRef.current.value = ''
     if (f) setPicked(f)
@@ -104,6 +116,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   }
 
   const shareLoc = async () => {
+    setAttach(null)
     if (!confirm(L.confirmLocation)) return
     setBusy(L.locating)
     await session.shareLocation(pubkey)
@@ -125,7 +138,17 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
         <ConvBadge conv={conv} size={36} />
         <div className="grow" onClick={group ? () => setMembersOpen(true) : undefined} role={group ? 'button' : undefined}>
           <div className="who">{conv.profile.nick}</div>
-          <div className="sub">
+          <div className={`sub ${typers.length ? 'typing' : ''}`}>
+            {typers.length ? (
+              group ? L.typingWho(typers) : L.typing
+            ) : (
+              <>
+            {conv.verified ? (
+              <span className="verified-tag">
+                <IconCheck size={12} /> {t.verify.badge}
+              </span>
+            ) : (
+              <>
             {active && <IconLock size={12} strokeWidth={2.2} />}
             {group
               ? active
@@ -136,6 +159,10 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
                 : conv.status === 'outgoing'
                   ? L.waitingAccept
                   : L.inactive}
+              </>
+            )}
+              </>
+            )}
           </div>
         </div>
         {group && active && config.calls.enabled && (
@@ -147,6 +174,17 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             title={inOtherCall ? t.gcall.busy : t.gcall.start}
           >
             <IconPhone size={21} />
+          </button>
+        )}
+        {group && active && config.calls.enabled && (
+          <button
+            className="icon accent"
+            onClick={() => void session.groupCalls.join(pubkey, true)}
+            disabled={inOtherCall}
+            aria-label={t.gcall.startVideo}
+            title={inOtherCall ? t.gcall.busy : t.gcall.startVideo}
+          >
+            <IconVideo size={23} />
           </button>
         )}
         {group && (
@@ -178,9 +216,18 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               </>
             ) : (
               <>
+                {active && (
+                  <button onClick={() => (st.approach[pubkey] ? session.stopApproach(pubkey) : session.askApproach(pubkey))}>
+                    {st.approach[pubkey] ? `${t.near.stop} · ${t.near.action}` : t.near.ask}
+                  </button>
+                )}
+                {active && <button onClick={() => setVerifying(true)}>{t.verify.action}</button>}
                 <button onClick={() => session.closeChat(pubkey)}>{L.close}</button>
                 <button className="danger" onClick={() => session.block(pubkey)}>
                   {L.block}
+                </button>
+                <button className="danger" onClick={() => setReporting(true)}>
+                  {t.report.action}
                 </button>
               </>
             )}
@@ -189,6 +236,8 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       </header>
 
       {!wide && <Switcher current={pubkey} openChat={openChat} goTab={goTab} />}
+      {!group && <ReportWarn pubkey={pubkey} />}
+      {!group && active && <NearBar pubkey={pubkey} />}
 
       {group && running && config.calls.enabled && (
         <div className="gcall-bar">
@@ -237,6 +286,9 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               key={m.id}
               m={m}
               pubkey={pubkey}
+              canReact={active}
+              picking={reacting === m.id}
+              onPick={(open) => setReacting(open ? m.id : null)}
               onOpen={setViewing}
               author={showAuthor ? { pk: m.author ?? '', nick: memberNick(conv, m.author) } : undefined}
             />
@@ -247,6 +299,23 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       </div>
 
       {active && gifOpen && <GifPicker onPick={sendGif} onClose={() => setGifOpen(false)} />}
+
+      {active && attach === 'menu' && (
+        <div className="sheet">
+          <div className="pick-list">
+            <button className="pick" onClick={shareLoc}>
+              <IconPin size={18} /> {t.meet.sendLocation}
+            </button>
+            <button className="pick" onClick={() => setAttach('meet')}>
+              <IconClock size={18} /> {t.meet.propose}
+            </button>
+          </div>
+          <button className="ghost" onClick={() => setAttach(null)}>
+            {t.common.cancel}
+          </button>
+        </div>
+      )}
+      {active && attach === 'meet' && <MeetSheet pubkey={pubkey} onClose={() => setAttach(null)} />}
 
       {active && picked && (
         <div className="sheet">
@@ -270,7 +339,13 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
 
       {active ? (
         <form className="composer" onSubmit={submit}>
-          <button type="button" className="icon" onClick={shareLoc} title={L.shareLocation} aria-label={L.shareLocation}>
+          <button
+            type="button"
+            className="icon"
+            onClick={() => (setPicked(null), setGifOpen(false), setAttach((a) => (a ? null : 'menu')))}
+            title={t.meet.title}
+            aria-label={t.meet.title}
+          >
             <IconPin />
           </button>
           <button
@@ -303,19 +378,30 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
           <input
             className="grow"
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value)
+              if (e.target.value.trim()) session.typing(pubkey)
+            }}
             placeholder={L.messagePh}
             maxLength={2000}
           />
-          <button className="send" type="submit" disabled={!text.trim()} aria-label={L.send} title={L.send}>
-            <IconSend size={18} />
-          </button>
+          {text.trim() ? (
+            <button className="send" type="submit" aria-label={L.send} title={L.send}>
+              <IconSend size={18} />
+            </button>
+          ) : (
+            <VoiceButton pubkey={pubkey} />
+          )}
         </form>
       ) : (
         <div className="composer muted center">
-          {group ? G.ended : conv.status === 'outgoing' ? L.canWriteAfter : L.ended}
+          {group ? (conv.status === 'outgoing' ? t.zone.joining : G.ended) : conv.status === 'outgoing' ? L.canWriteAfter : L.ended}
         </div>
       )}
+
+      {verifying && <VerifySheet pubkey={pubkey} onClose={() => setVerifying(false)} />}
+      {reporting && <ReportSheet pubkey={pubkey} onClose={() => setReporting(false)} />}
+      {reacting && <div className="react-backdrop" onClick={() => setReacting(null)} />}
 
       {group && membersOpen && <Members gid={pubkey} onClose={() => setMembersOpen(false)} />}
 
@@ -371,13 +457,69 @@ const deliveryIcon: Record<Delivery, React.ReactNode> = {
 
 type Author = { pk: string; nick: string }
 
-function Bubble({ m, pubkey, onOpen, author }: { m: Msg; pubkey: string; onOpen: (id: string) => void; author?: Author }) {
+type BubbleProps = {
+  m: Msg
+  pubkey: string
+  onOpen: (id: string) => void
+  author?: Author
+  canReact: boolean
+  picking: boolean
+  onPick: (open: boolean) => void
+}
+
+/** Pressione lunga (touch) o tasto destro: apre la barra delle reazioni. */
+function useLongPress(onLong: () => void) {
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const cancel = () => clearTimeout(timer.current)
+  return {
+    onTouchStart: () => {
+      cancel()
+      timer.current = setTimeout(() => {
+        try {
+          navigator.vibrate?.(15)
+        } catch {
+          /* non supportato */
+        }
+        onLong()
+      }, 450)
+    },
+    onTouchEnd: cancel,
+    onTouchMove: cancel,
+    onTouchCancel: cancel,
+    onContextMenu: (e: React.MouseEvent) => {
+      // Sui link e sui media resta il menu del sistema (salva, copia).
+      if ((e.target as HTMLElement).closest('a, img, video')) return
+      e.preventDefault()
+      onLong()
+    },
+  }
+}
+
+function Bubble({ m, pubkey, onOpen, author, canReact, picking, onPick }: BubbleProps) {
   const L = useI18n().t.chat
+  const press = useLongPress(() => canReact && onPick(true))
   const time = new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   if (m.from === 'system') return <div className="sys">{m.text}</div>
   const hue = author ? parseInt(author.pk.slice(0, 6), 16) % 360 : 0
+  const mine = session.me ? m.reactions?.[session.me] : undefined
+  // Reazioni raggruppate: emoji → quante.
+  const counts = Object.values(m.reactions ?? {}).reduce<Record<string, number>>((a, e) => ((a[e] = (a[e] ?? 0) + 1), a), {})
   return (
-    <div className={`bubble ${m.from} ${author ? 'first' : ''}`}>
+    <div className={`bubble ${m.from} ${author ? 'first' : ''} ${picking ? 'picking' : ''} ${Object.keys(counts).length ? 'has-rx' : ''}`} {...press}>
+      {picking && (
+        <div className="react-bar" role="toolbar" aria-label={L.react} onClick={(e) => e.stopPropagation()}>
+          {REACTIONS.map((e) => (
+            <button
+              key={e}
+              className={mine === e ? 'on' : ''}
+              onClick={() => (session.react(pubkey, m.id, e as Reaction), onPick(false))}
+              aria-label={e}
+            >
+              {e}
+            </button>
+          ))}
+        </div>
+      )}
       {author && (
         <span className="author" style={{ '--author-hue': hue } as React.CSSProperties}>
           <Badge pubkey={author.pk} size={16} />
@@ -386,7 +528,9 @@ function Bubble({ m, pubkey, onOpen, author }: { m: Msg; pubkey: string; onOpen:
       )}
       {m.kind === 'text' && <span className="text">{m.text}</span>}
       {m.kind === 'loc' && <LocBody m={m} />}
-      {m.kind === 'media' && (m.ttl ? <TimedBody m={m} onOpen={() => onOpen(m.id)} /> : <MediaBody m={m} />)}
+      {m.kind === 'meet' && <MeetBody m={m} pubkey={pubkey} />}
+      {m.kind === 'media' && m.media === 'audio' && <VoiceBody m={m} />}
+      {m.kind === 'media' && m.media !== 'audio' && (m.ttl ? <TimedBody m={m} onOpen={() => onOpen(m.id)} /> : <MediaBody m={m} />)}
       <span className="time">
         {time}
         {m.delivery && (
@@ -400,7 +544,109 @@ function Bubble({ m, pubkey, onOpen, author }: { m: Msg; pubkey: string; onOpen:
           {L.retry}
         </button>
       )}
+      {Object.keys(counts).length > 0 && (
+        <span className="rx" onClick={() => canReact && onPick(true)}>
+          {Object.entries(counts).map(([e, n]) => (
+            <span key={e} className={mine === e ? 'mine' : ''}>
+              {e}
+              {n > 1 && <b>{n}</b>}
+            </span>
+          ))}
+        </span>
+      )}
     </div>
+  )
+}
+
+const MEET_IN = [15, 30, 60, 120]
+
+/** "Ci vediamo qui": luogo, fra quanto, posizione facoltativa. */
+function MeetSheet({ pubkey, onClose }: { pubkey: string; onClose: () => void }) {
+  const { t } = useI18n()
+  const M = t.meet
+  const [place, setPlace] = useState('')
+  const [mins, setMins] = useState(30)
+  const [pos, setPos] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const send = async () => {
+    setBusy(true)
+    await session.proposeMeet(pubkey, place, mins, pos)
+    setBusy(false)
+    onClose()
+  }
+  return (
+    <div className="sheet meet-sheet">
+      <div className="sheet-title">{M.propose}</div>
+      <label className="field">
+        <span>{M.place}</span>
+        <input autoFocus value={place} maxLength={MAX_MEET_PLACE} placeholder={M.placePh} onChange={(e) => setPlace(e.target.value)} />
+      </label>
+      <div className="field-label">{M.when}</div>
+      <div className="timer-row" role="radiogroup" aria-label={M.when}>
+        {MEET_IN.map((m) => (
+          <button key={m} type="button" role="radio" aria-checked={mins === m} className={`chip ${mins === m ? 'on' : ''}`} onClick={() => setMins(m)}>
+            {M.inMin(m)}
+          </button>
+        ))}
+      </div>
+      <label className="toggle">
+        <input type="checkbox" checked={pos} onChange={(e) => setPos(e.target.checked)} />
+        <span>
+          <b>{M.usePos}</b>
+          <span className="muted small">{M.usePosHint}</span>
+        </span>
+      </label>
+      <div className="actions">
+        <button className="ghost" onClick={onClose}>
+          {t.common.cancel}
+        </button>
+        <button className="primary" disabled={!place.trim() || busy} onClick={() => void send()}>
+          {M.send}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function MeetBody({ m, pubkey }: { m: Extract<Msg, { kind: 'meet' }>; pubkey: string }) {
+  const st = useSession()
+  const M = useI18n().t.meet
+  const conv = st.convs[pubkey]
+  const me = session.me ?? ''
+  const past = Date.now() > m.meetAt + 3600_000
+  const time = new Date(m.meetAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const name = (pk: string) => (pk === me ? M.you : conv?.group ? memberNick(conv, pk) : (conv?.profile.nick ?? '—'))
+  const yes = Object.entries(m.answers).filter(([, ok]) => ok).map(([pk]) => name(pk))
+  const no = Object.entries(m.answers).filter(([, ok]) => !ok).map(([pk]) => name(pk))
+  const mine = m.answers[me]
+  const url =
+    m.lat !== undefined && m.lon !== undefined
+      ? `https://www.openstreetmap.org/?mlat=${m.lat.toFixed(6)}&mlon=${m.lon.toFixed(6)}#map=18/${m.lat.toFixed(6)}/${m.lon.toFixed(6)}`
+      : null
+  return (
+    <span className="text meet">
+      <span className="meet-title with-icon">
+        <IconPin size={16} /> <b>{m.place}</b>
+      </span>
+      <span className="small">{past ? M.past : M.at(time)}</span>
+      {url && (
+        <a href={url} target="_blank" rel="noopener noreferrer">
+          {M.map}
+        </a>
+      )}
+      {yes.length > 0 && <span className="small">{M.yes(yes.join(', '))}</span>}
+      {no.length > 0 && <span className="small muted-on">{M.no(no.join(', '))}</span>}
+      {!past && m.from === 'them' && conv?.status === 'active' && (
+        <span className="meet-actions">
+          <button className={`chip ${mine === true ? 'on' : ''}`} onClick={() => session.answerMeet(pubkey, m.id, true)}>
+            {M.accept}
+          </button>
+          <button className={`chip ${mine === false ? 'on' : ''}`} onClick={() => session.answerMeet(pubkey, m.id, false)}>
+            {M.decline}
+          </button>
+        </span>
+      )}
+    </span>
   )
 }
 

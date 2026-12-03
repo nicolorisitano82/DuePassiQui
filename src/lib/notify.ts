@@ -135,7 +135,11 @@ function preview(c: Conv, m: Msg | undefined): string {
       ? m.text
       : m.kind === 'loc'
         ? T.common.location
-        : m.ttl
+        : m.kind === 'meet'
+          ? T.meet.preview(m.place)
+          : m.media === 'audio'
+            ? T.common.voice
+            : m.ttl
           ? T.common.timed(m.media === 'video' ? T.common.video : T.common.photo)
           : m.gif
             ? 'GIF'

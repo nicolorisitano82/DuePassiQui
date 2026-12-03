@@ -49,9 +49,24 @@ export class VideoAdapter {
   private pc: RTCPeerConnection
   private onChange: (q: { level: number; quality: VideoQuality; kbps?: number }) => void
 
-  constructor(pc: RTCPeerConnection, onChange: VideoAdapter['onChange']) {
+  /**
+   * `top`: gradino più alto consentito (0 = 720p). Nelle chiamate di gruppo ogni telefono invia
+   * una copia per ogni persona: con più collegamenti si limita la qualità massima.
+   */
+  private top = 0
+
+  constructor(pc: RTCPeerConnection, onChange: VideoAdapter['onChange'], opts: { top?: number } = {}) {
     this.pc = pc
     this.onChange = onChange
+    this.setTop(opts.top ?? 0, false)
+  }
+
+  setTop(top: number, apply = true) {
+    this.top = Math.max(0, Math.min(LADDER.length - 1, top))
+    if (this.level < this.top) {
+      this.level = this.top
+      if (apply) void this.apply()
+    }
   }
 
   /** Da chiamare a connessione stabilita (prima i parametri dei mittenti non sono pronti). */
@@ -157,7 +172,7 @@ export class VideoAdapter {
       // Si risale dopo 8 s di rete buona (12 s senza stima di banda, es. Firefox), e mai entro
       // 15 s dall'ultima discesa.
       const need = avail === undefined ? 6 : 4
-      if (isGood && ++this.good >= need && this.level > 0 && Date.now() - this.lastDownAt > 15_000) {
+      if (isGood && ++this.good >= need && this.level > this.top && Date.now() - this.lastDownAt > 15_000) {
         this.good = 0
         this.level--
         return this.apply(sentKbps)

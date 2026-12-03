@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+# Pagina tecnica del banner pubblicitario: niente da indicizzare.
+Disallow: /ad.html
+# Configurazione del sito, non è contenuto.
+Disallow: /config.json
+
+Sitemap: https://duepassiqui.altervista.org/sitemap.xml

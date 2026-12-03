@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://duepassiqui.altervista.org/</loc>
+    <lastmod>2026-12-03</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="it" href="https://duepassiqui.altervista.org/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://duepassiqui.altervista.org/how-it-works.html" />
+  </url>
+  <url>
+    <loc>https://duepassiqui.altervista.org/come-funziona.html</loc>
+    <lastmod>2026-12-03</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="it" href="https://duepassiqui.altervista.org/come-funziona.html" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://duepassiqui.altervista.org/how-it-works.html" />
+  </url>
+  <url>
+    <loc>https://duepassiqui.altervista.org/how-it-works.html</loc>
+    <lastmod>2026-12-03</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://duepassiqui.altervista.org/how-it-works.html" />
+    <xhtml:link rel="alternate" hreflang="it" href="https://duepassiqui.altervista.org/come-funziona.html" />
+  </url>
+</urlset>

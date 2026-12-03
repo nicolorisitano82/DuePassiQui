@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { session, type Conv } from '../lib/session'
 import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME } from '../lib/config'
 import { IconGroup } from './icons'
-import type { Presence } from '../lib/protocol'
+import { AVAILABILITY, type AvailabilityKind, type Presence } from '../lib/protocol'
+import { ReportSheet, ReportWarn } from './Report'
+import { Board, ZoneGroups } from './Zone'
 import { useI18n } from '../i18n'
 import { Badge, ConvBadge, GroupBadge, Tags, ago, convPreview, lastMessage, memberNick, useSession, useTick } from './common'
 
@@ -13,10 +15,17 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
   const st = useSession()
   const { t } = useI18n()
   const L = t.peers
+  const [filter, setFilter] = useState<AvailabilityKind | null>(null)
   useTick(5000)
-  const peers = Object.values(st.peers)
-    .filter((p) => !st.convs[p.pubkey])
-    .sort((a, b) => b.at - a.at)
+  const now = Date.now()
+  const all = Object.values(st.peers).filter((p) => !st.convs[p.pubkey])
+  // Filtro "Disponibile per": compaiono solo le attività che qualcuno in zona ha scelto.
+  const kinds = AVAILABILITY.filter((k) => all.some((p) => p.av?.k === k && p.av.until > now))
+  const active = filter && kinds.includes(filter) ? filter : null
+  const peers = all
+    .filter((p) => !active || (p.av?.k === active && p.av.until > now))
+    // Prima chi è disponibile per qualcosa, poi il più recente.
+    .sort((a, b) => Number((b.av?.until ?? 0) > now) - Number((a.av?.until ?? 0) > now) || b.at - a.at)
 
   return (
     <div className="page">
@@ -38,10 +47,24 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
           </div>
         </section>
       )}
+      <Availability />
+      <ZoneGroups openChat={openChat} />
       <section>
         <h2 className="section-title">
           {L.inZone} <span className="count">{peers.length}</span>
         </h2>
+        {kinds.length > 0 && (
+          <div className="av-filter" role="radiogroup" aria-label={t.avail.title}>
+            <button role="radio" aria-checked={!active} className={`chip ${!active ? 'on' : ''}`} onClick={() => setFilter(null)}>
+              {t.avail.all}
+            </button>
+            {kinds.map((k) => (
+              <button key={k} role="radio" aria-checked={active === k} className={`chip ${active === k ? 'on' : ''}`} onClick={() => setFilter(k)}>
+                {t.avail.kinds[k]}
+              </button>
+            ))}
+          </div>
+        )}
         {peers.length === 0 ? (
           <div className="empty">
             <div className="pulse" />
@@ -52,6 +75,7 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
           peers.map((p) => <PeerCard key={p.pubkey} peer={p} onSent={() => openChat(p.pubkey)} />)
         )}
       </section>
+      <Board openChat={openChat} />
     </div>
   )
 }
@@ -86,6 +110,7 @@ export function ChatsTab({ openChat, selected }: ListProps) {
                     <div className="who">{c.profile.nick}</div>
                     <p className="desc">{c.profile.description}</p>
                     <Tags tags={c.profile.tags} />
+                    <ReportWarn pubkey={c.pubkey} />
                     {c.messages[0]?.kind === 'text' && <p className="quote">“{c.messages[0].text}”</p>}
                   </div>
                 </div>
@@ -212,11 +237,13 @@ function NewGroup({ onClose, onCreated }: { onClose: () => void; onCreated: (gid
   const [name, setName] = useState('')
   const [text, setText] = useState('')
   const [picked, setPicked] = useState<string[]>([])
+  const [open, setOpen] = useState(false)
   const candidates = session.groupCandidates()
   const max = MAX_GROUP_MEMBERS - 1
   const toggle = (pk: string) =>
     setPicked((p) => (p.includes(pk) ? p.filter((x) => x !== pk) : p.length < max ? [...p, pk] : p))
-  const ok = name.trim().length > 0 && picked.length > 0
+  // Un gruppo aperto può partire anche senza inviti: entrerà chi è in zona.
+  const ok = name.trim().length > 0 && (picked.length > 0 || open)
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
@@ -225,6 +252,13 @@ function NewGroup({ onClose, onCreated }: { onClose: () => void; onCreated: (gid
         <label className="field">
           <span>{G.name}</span>
           <input autoFocus value={name} maxLength={MAX_GROUP_NAME} placeholder={G.namePh} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label className="toggle">
+          <input type="checkbox" checked={open} onChange={(e) => setOpen(e.target.checked)} />
+          <span>
+            <b>{t.zone.openToggle}</b>
+            <span className="muted small">{t.zone.openHint}</span>
+          </span>
         </label>
         <div className="field-label">{G.pick(max)}</div>
         {candidates.length === 0 ? (
@@ -256,7 +290,7 @@ function NewGroup({ onClose, onCreated }: { onClose: () => void; onCreated: (gid
             className="primary"
             disabled={!ok}
             onClick={() => {
-              const gid = session.createGroup(name, picked, text)
+              const gid = session.createGroup(name, picked, text, open)
               if (gid) onCreated(gid)
             }}
           >
@@ -273,16 +307,26 @@ function PeerCard({ peer, onSent }: { peer: Presence; onSent: () => void }) {
   const L = t.peers
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
+  const [reporting, setReporting] = useState(false)
+  const av = peer.av && peer.av.until > Date.now() ? peer.av : null
   return (
     <div className="card person">
+      {reporting && <ReportSheet pubkey={peer.pubkey} onClose={() => setReporting(false)} />}
       <div className="row">
         <Badge pubkey={peer.pubkey} />
         <div className="grow">
           <div className="who">
             {peer.nick} <span className="muted small">· {ago(peer.at)}</span>
           </div>
+          {av && (
+            <p className="av-tag">
+              {t.avail.kinds[av.k]} <span>· {t.avail.left(Math.max(1, Math.round((av.until - Date.now()) / 60_000)))}</span>
+            </p>
+          )}
           <p className="desc">{peer.description}</p>
           <Tags tags={peer.tags} />
+          {peer.vc ? <p className="vc-tag">✓ {t.verify.peer(peer.vc)}</p> : null}
+          <ReportWarn pubkey={peer.pubkey} />
         </div>
       </div>
       {open ? (
@@ -314,11 +358,86 @@ function PeerCard({ peer, onSent }: { peer: Presence; onSent: () => void }) {
           <button className="ghost small" onClick={() => session.block(peer.pubkey)}>
             {L.hide}
           </button>
+          <button className="ghost small" onClick={() => setReporting(true)}>
+            {t.report.action}
+          </button>
           <button className="primary" onClick={() => setOpen(true)}>
             {L.talk}
           </button>
         </div>
       )}
     </div>
+  )
+}
+
+const AV_HOURS = [1, 2, 4]
+
+/** "Disponibile per": scelta rapida in cima alla lista dei vicini. */
+function Availability() {
+  const st = useSession()
+  const { t } = useI18n()
+  const A = t.avail
+  const [open, setOpen] = useState(false)
+  const [hours, setHours] = useState(1)
+  const av = st.available && st.available.until > Date.now() ? st.available : null
+  if (av && !open) {
+    return (
+      <section className="card av-card on">
+        <div className="row">
+          <div className="grow">
+            <div className="field-label">{A.title}</div>
+            <b>{A.kinds[av.k]}</b> <span className="muted small">· {A.left(Math.max(1, Math.round((av.until - Date.now()) / 60_000)))}</span>
+          </div>
+          <button className="chip" onClick={() => setOpen(true)}>
+            {t.common.edit}
+          </button>
+          <button className="chip" onClick={() => session.setAvailable(null)}>
+            {A.stop}
+          </button>
+        </div>
+      </section>
+    )
+  }
+  if (!open) {
+    return (
+      <button className="card av-card clickable" onClick={() => setOpen(true)}>
+        <span className="field-label">{A.title}</span>
+        <span className="muted small">{A.choose}</span>
+      </button>
+    )
+  }
+  return (
+    <section className="card av-card">
+      <div className="field-label">{A.choose}</div>
+      <div className="av-kinds">
+        {AVAILABILITY.map((k) => (
+          <button
+            key={k}
+            className={`chip ${av?.k === k ? 'on' : ''}`}
+            onClick={() => (session.setAvailable(k, hours), setOpen(false))}
+          >
+            {A.kinds[k]}
+          </button>
+        ))}
+      </div>
+      <div className="timer-row" role="radiogroup" aria-label={A.title}>
+        {AV_HOURS.map((h) => (
+          <button key={h} role="radio" aria-checked={hours === h} className={`chip ${hours === h ? 'on' : ''}`} onClick={() => setHours(h)}>
+            {A.hours(h)}
+          </button>
+        ))}
+      </div>
+      <p className="muted small">{A.hint}</p>
+      <div className="actions">
+        {av && (
+          <button className="ghost" onClick={() => (session.setAvailable(null), setOpen(false))}>
+            {A.stop}
+          </button>
+        )}
+        <button className="ghost" onClick={() => setOpen(false)}>
+          {t.common.cancel}
+        </button>
+      </div>
+    </section>
   )
 }

@@ -136,6 +136,8 @@ export const PHOTO_QUALITY = 0.85
 /** Dimensioni massime (prima della cifratura). I server Blossom usati accettano fino a 60 MB. */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 export const MAX_VIDEO_BYTES = 50 * 1024 * 1024
+/** Vocali: 60 s di Opus/AAC stanno ampiamente sotto i 2 MB. */
+export const MAX_AUDIO_BYTES = 2 * 1024 * 1024
 export const MAX_VIDEO_SECONDS = 60
 
 /** Contenuti a tempo: secondi di visibilità dopo l'apertura (una sola volta). */
@@ -171,3 +173,33 @@ export const CALL_CONNECT_MS = 20_000
 /** Raccolta degli indirizzi prima di inviare offerta o risposta. */
 export const CALL_GATHER_MS = 2_500
 export const CALL_GATHER_STUN_MS = 5_000
+
+/** Segnalazioni tra persone vicine (NIP-56): evento pubblico che scade dopo 24 ore. */
+export const KIND_REPORT = 1984
+/** Proof-of-work più alto degli annunci: segnalare costa ~1 s di calcolo sul telefono. */
+export const REPORT_POW = 16
+export const REPORT_TTL_S = 24 * 3600
+/** Avviso "segnalato" solo da questo numero di persone diverse in su. */
+export const REPORT_THRESHOLD = 2
+
+/** "Sta scrivendo": al massimo un avviso ogni 4 s; resta visibile 5 s dall'ultimo. */
+export const TYPING_SEND_EVERY_MS = 4_000
+export const TYPING_SHOW_MS = 5_000
+
+/** Avvicinamento in tempo reale: dura al massimo 15 minuti, una posizione ogni 10 s. */
+export const NEAR_TTL_MS = 15 * 60_000
+export const NEAR_SEND_MS = 10_000
+
+/**
+ * Eventi pubblici di zona (bacheca e gruppi aperti): kind normale (conservato dai relay), con
+ * proof-of-work, scadenza e i tag `g` della zona.
+ */
+export const KIND_ZONE = 7720
+export const ZONE_POW = 16
+export const MAX_POST = 280
+/** Un messaggio in bacheca ogni 10 minuti (limite locale). */
+export const POST_EVERY_MS = 10 * 60_000
+export const POST_HOURS = [1, 3, 6] as const
+/** Gruppi aperti: l'annuncio scade dopo 10 minuti e chi gestisce il gruppo lo rinnova ogni 4. */
+export const OPEN_GROUP_TTL_S = 10 * 60
+export const OPEN_GROUP_REFRESH_MS = 4 * 60_000

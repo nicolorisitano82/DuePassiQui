@@ -10,6 +10,7 @@ import {
   MAX_PHOTO_B64,
   MAX_TAGS,
   MAX_VIDEO_BYTES,
+  MAX_AUDIO_BYTES,
   MIN_NICK,
   POW_DIFFICULTY,
   PRESENCE_MAX_AGE_S,
@@ -27,7 +28,18 @@ import {
 export type Profile = { nick: string; description: string; tags: string[] }
 
 /** inbox: relay su cui la persona riceve i messaggi (solo relay della lista ufficiale). */
-export type Presence = Profile & { pubkey: string; cell: string; at: number; radius: number; inbox: string[] }
+export type Presence = Profile & { pubkey: string; cell: string; at: number; radius: number; inbox: string[]; av?: Availability; vc?: number }
+
+/**
+ * "Disponibile per": cosa ti va di fare adesso e fino a quando (ms). Scade da solo: dopo `until`
+ * non si annuncia più e chi lo riceve lo ignora.
+ */
+export const AVAILABILITY = ['coffee', 'drink', 'food', 'walk', 'sport', 'chat'] as const
+export type AvailabilityKind = (typeof AVAILABILITY)[number]
+export type Availability = { k: AvailabilityKind; until: number }
+const isAvKind = (x: unknown): x is AvailabilityKind => (AVAILABILITY as readonly unknown[]).includes(x)
+/** Durata massima accettata: 4 ore (più un margine per gli orologi sfasati). */
+const AV_MAX_MS = 4 * 3600_000 + 10 * 60_000
 
 /** Tiene solo relay della lista ufficiale: un elenco arbitrario farebbe collegare a server scelti da altri. */
 export const cleanInbox = (x: unknown): string[] =>
@@ -37,8 +49,18 @@ export type Radius = (typeof RADIUS_OPTIONS)[number]
 export const isRadius = (x: unknown): x is Radius => (RADIUS_OPTIONS as readonly unknown[]).includes(x)
 
 /** `r`: distanza scelta (km). Serve a chi riceve per applicare la visibilità reciproca. */
-export function presenceContent(p: Profile, radius: Radius, inbox: string[]): string {
-  return JSON.stringify({ app: APP_TAG, n: p.nick, d: p.description, t: p.tags, r: radius, ib: inbox })
+export function presenceContent(p: Profile, radius: Radius, inbox: string[], av?: Availability | null, vc = 0): string {
+  const a = av && av.until > Date.now() ? { av: { k: av.k, u: Math.floor(av.until / 1000) } } : {}
+  // vc: persone che mi hanno incontrato di persona in questa sessione (dichiarato da me, non verificabile).
+  const v = vc > 0 ? { vc: Math.min(vc, 99) } : {}
+  return JSON.stringify({ app: APP_TAG, n: p.nick, d: p.description, t: p.tags, r: radius, ib: inbox, ...a, ...v })
+}
+
+function parseAv(x: unknown, nowSec: number): Availability | undefined {
+  const a = x as { k?: unknown; u?: unknown } | null
+  if (!a || !isAvKind(a.k) || typeof a.u !== 'number' || !Number.isFinite(a.u)) return undefined
+  if (a.u <= nowSec || a.u * 1000 - nowSec * 1000 > AV_MAX_MS) return undefined
+  return { k: a.k, until: a.u * 1000 }
 }
 
 /** Nickname: niente caratteri di controllo o invisibili, spazi compressi. */
@@ -90,7 +112,9 @@ export function parsePresence(ev: NostrEvent, nowSec: number): Presence | Leave 
     if (!prof.description || !isValidNick(prof.nick)) return null
     const radius = isRadius(c.r) ? c.r : DEFAULT_RADIUS_KM
     const inbox = cleanInbox(c.ib)
-    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000, radius, inbox }
+    const av = parseAv(c.av, nowSec)
+    const vc = typeof c.vc === 'number' && Number.isInteger(c.vc) && c.vc > 0 && c.vc < 100 ? { vc: c.vc } : {}
+    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000, radius, inbox, ...(av ? { av } : {}), ...vc }
   } catch {
     return null
   }
@@ -103,7 +127,12 @@ export const IMAGE_MIME = 'image/jpeg'
 /** GIF animate (cataloghi pubblici o file locali): inviate così come sono, senza ricompressione. */
 export const GIF_MIME = 'image/gif'
 export const VIDEO_MIMES = ['video/mp4', 'video/quicktime', 'video/webm'] as const
-export type MediaMime = typeof IMAGE_MIME | typeof GIF_MIME | (typeof VIDEO_MIMES)[number]
+/** Messaggi vocali: Opus in WebM (Chrome, Firefox, Android) o AAC in MP4 (Safari). */
+export const AUDIO_MIMES = ['audio/webm', 'audio/mp4', 'audio/ogg'] as const
+export const isAudioMime = (m: string): m is (typeof AUDIO_MIMES)[number] => (AUDIO_MIMES as readonly string[]).includes(m)
+/** Durata massima di un vocale (s). */
+export const MAX_VOICE_S = 60
+export type MediaMime = typeof IMAGE_MIME | typeof GIF_MIME | (typeof VIDEO_MIMES)[number] | (typeof AUDIO_MIMES)[number]
 export const isVideoMime = (m: string): m is (typeof VIDEO_MIMES)[number] =>
   (VIDEO_MIMES as readonly string[]).includes(m)
 
@@ -133,7 +162,16 @@ export type Payload =
       iv: string
       mime: MediaMime
       ttl?: ViewTimer
+      dur?: number // vocali: durata in secondi (i file registrati spesso non la riportano)
     }
+  | { t: 'meet'; mid: string; place: string; at: number; lat?: number; lon?: number } // "Ci vediamo qui": proposta d'incontro
+  | { t: 'meet-r'; mid: string; ok: boolean } // risposta alla proposta
+  | { t: 'rx'; mid: string; e: Reaction | '' } // reazione a un messaggio ('' = tolta)
+  | { t: 'typ'; at: number } // sta scrivendo (at: quando, per scartare le buste ripetute dai relay)
+  | { t: 'near'; on: boolean; exp: number } // avvicinamento: chiesto/accettato (on) o fermato; scade a exp (ms)
+  | { t: 'near-u'; lat: number; lon: number; acc: number; at: number } // posizione durante l'avvicinamento
+  | { t: 'ver-c'; code: string } // verifica di persona: il codice letto sul telefono dell'altra persona
+  | { t: 'ver-ok'; ok: boolean } // esito della verifica
   | { t: 'ack'; mid: string } // messaggio ricevuto
   | { t: 'got'; mid: string } // file scaricato: il mittente può cancellarlo dal server
   | { t: 'seen'; mid: string } // contenuto a tempo aperto (e quindi distrutto)
@@ -160,17 +198,31 @@ export type GroupPayload =
   | { t: 'g-c'; gid: string; c: ContentPayload } // contenuto (→ tutti)
   | { t: 'g-ack'; gid: string; mid: string } // contenuto ricevuto (→ autore)
   | { t: 'g-got'; gid: string; mid: string } // file scaricato (→ autore)
+  | { t: 'g-rx'; gid: string; mid: string; e: Reaction | '' } // reazione (→ tutti, senza conferma)
+  | { t: 'g-typ'; gid: string; at: number } // sta scrivendo (→ tutti)
+  | { t: 'g-meet-r'; gid: string; mid: string; ok: boolean } // risposta a una proposta d'incontro (→ tutti)
   // Chiamate di gruppo (solo audio): ogni coppia si collega direttamente (maglia completa).
   | { t: 'gc-in'; gid: string; cid: string; stun: boolean } // sono nella chiamata (o: ricollegati a me, con STUN se true)
   | { t: 'gc-out'; gid: string; cid: string } // sono uscito dalla chiamata
   | { t: 'gc-offer'; gid: string; cid: string; sdp: string; stun: boolean } // offerta (da chi ha la chiave minore)
   | { t: 'gc-ans'; gid: string; cid: string; sdp: string } // risposta
+  | { t: 'gc-cam'; gid: string; cid: string; on: boolean } // fotocamera accesa / spenta
 
 export type CallEndReason = 'hangup' | 'decline' | 'busy' | 'failed' | 'timeout'
 const CALL_END: CallEndReason[] = ['hangup', 'decline', 'busy', 'failed', 'timeout']
 const isSdp = (x: unknown): x is string => typeof x === 'string' && x.startsWith('v=0') && x.length < 20_000
 
-export type ContentPayload = Extract<Payload, { mid: string }> & { t: 'msg' | 'loc' | 'img' | 'blob' }
+export type ContentPayload = Extract<Payload, { mid: string }> & { t: 'msg' | 'loc' | 'img' | 'blob' | 'meet' }
+
+/** Reazioni possibili: un insieme fisso, così nessuno può mandare testo arbitrario al posto di un'emoji. */
+export const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🔥'] as const
+export type Reaction = (typeof REACTIONS)[number]
+const isReaction = (x: unknown): x is Reaction | '' => x === '' || (REACTIONS as readonly unknown[]).includes(x)
+
+/** Luogo dell'incontro: testo breve, senza caratteri invisibili. */
+export const MAX_MEET_PLACE = 60
+export const cleanPlace = (x: string) =>
+  x.normalize('NFC').replace(/[\p{C}\u200B-\u200F\u2028-\u202F\u2060-\u206F]/gu, '').replace(/\s+/g, ' ').trim().slice(0, MAX_MEET_PLACE)
 
 export function encodePayload(p: Payload): string {
   return JSON.stringify({ app: APP_TAG, ...p })
@@ -206,7 +258,8 @@ const isB64 = (x: unknown, bytes: number): x is string =>
   typeof x === 'string' && /^[A-Za-z0-9+/]+=*$/.test(x) && x.length === Math.ceil(bytes / 3) * 4
 
 /** Limite sul dato cifrato: il contenuto + 16 byte di tag AES-GCM. */
-export const maxBytesFor = (mime: MediaMime) => (isVideoMime(mime) ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES) + 16
+export const maxBytesFor = (mime: MediaMime) =>
+  (isVideoMime(mime) ? MAX_VIDEO_BYTES : isAudioMime(mime) ? MAX_AUDIO_BYTES : MAX_IMAGE_BYTES) + 16
 
 export function decodePayload(content: string): Payload | null {
   let c: Record<string, unknown>
@@ -247,14 +300,45 @@ export function decodePayload(content: string): Payload | null {
       return { t: 'img', mid: c.mid, data: c.data, ...(ttl ? { ttl } : {}) }
     case 'blob': {
       if (!isMid(c.mid) || typeof c.url !== 'string' || !isHex64(c.sha256) || !isNum(c.size)) return null
-      if (typeof c.mime !== 'string' || !(c.mime === IMAGE_MIME || c.mime === GIF_MIME || isVideoMime(c.mime))) return null
+      if (typeof c.mime !== 'string' || !(c.mime === IMAGE_MIME || c.mime === GIF_MIME || isVideoMime(c.mime) || isAudioMime(c.mime))) return null
       const mime = c.mime as MediaMime
       if (c.size <= 0 || c.size > maxBytesFor(mime) || !isB64(c.key, 32) || !isB64(c.iv, 12)) return null
+      const dur = isAudioMime(mime) && isNum(c.dur) && c.dur > 0 && c.dur <= MAX_VOICE_S + 2 ? { dur: c.dur } : {}
       return {
         t: 'blob', mid: c.mid, url: c.url, sha256: c.sha256, size: c.size, key: c.key, iv: c.iv, mime,
         ...(ttl ? { ttl } : {}),
+        ...dur,
       }
     }
+    case 'meet': {
+      if (!isMid(c.mid) || typeof c.place !== 'string' || !isNum(c.at)) return null
+      const place = cleanPlace(c.place)
+      if (!place) return null
+      const pos = isNum(c.lat) && isNum(c.lon) && Math.abs(c.lat) <= 90 && Math.abs(c.lon) <= 180 ? { lat: c.lat, lon: c.lon } : {}
+      return { t: 'meet', mid: c.mid, place, at: c.at, ...pos }
+    }
+    case 'meet-r':
+      return isMid(c.mid) && typeof c.ok === 'boolean' ? { t: 'meet-r', mid: c.mid, ok: c.ok } : null
+    case 'rx':
+      return isMid(c.mid) && isReaction(c.e) ? { t: 'rx', mid: c.mid, e: c.e } : null
+    case 'typ':
+      return isNum(c.at) ? { t: 'typ', at: c.at } : null
+    case 'near':
+      return typeof c.on === 'boolean' && isNum(c.exp) ? { t: 'near', on: c.on, exp: c.exp } : null
+    case 'near-u':
+      if (!isNum(c.lat) || !isNum(c.lon) || !isNum(c.acc) || !isNum(c.at)) return null
+      if (Math.abs(c.lat) > 90 || Math.abs(c.lon) > 180 || c.acc < 0) return null
+      return { t: 'near-u', lat: c.lat, lon: c.lon, acc: c.acc, at: c.at }
+    case 'ver-c':
+      return typeof c.code === 'string' && /^[0-9]{4}$/.test(c.code) ? { t: 'ver-c', code: c.code } : null
+    case 'ver-ok':
+      return typeof c.ok === 'boolean' ? { t: 'ver-ok', ok: c.ok } : null
+    case 'g-rx':
+      return isHex64(c.gid) && isMid(c.mid) && isReaction(c.e) ? { t: 'g-rx', gid: c.gid, mid: c.mid, e: c.e } : null
+    case 'g-typ':
+      return isHex64(c.gid) && isNum(c.at) ? { t: 'g-typ', gid: c.gid, at: c.at } : null
+    case 'g-meet-r':
+      return isHex64(c.gid) && isMid(c.mid) && typeof c.ok === 'boolean' ? { t: 'g-meet-r', gid: c.gid, mid: c.mid, ok: c.ok } : null
     case 'call':
       if (!isMid(c.cid) || typeof c.video !== 'boolean' || typeof c.stun !== 'boolean' || !isSdp(c.sdp)) return null
       return { t: 'call', cid: c.cid, video: c.video, stun: c.stun, sdp: c.sdp }
@@ -294,11 +378,14 @@ export function decodePayload(content: string): Payload | null {
     case 'gc-ans':
       if (!isHex64(c.gid) || !isMid(c.cid) || !isSdp(c.sdp)) return null
       return { t: 'gc-ans', gid: c.gid, cid: c.cid, sdp: c.sdp }
+    case 'gc-cam':
+      if (!isHex64(c.gid) || !isMid(c.cid) || typeof c.on !== 'boolean') return null
+      return { t: 'gc-cam', gid: c.gid, cid: c.cid, on: c.on }
     case 'g-c': {
       if (!isHex64(c.gid) || !c.c || typeof c.c !== 'object') return null
       // Il contenuto ha le stesse regole dei messaggi privati.
       const inner = decodePayload(JSON.stringify({ ...(c.c as object), app: APP_TAG }))
-      if (!inner || !(inner.t === 'msg' || inner.t === 'loc' || inner.t === 'img' || inner.t === 'blob')) return null
+      if (!inner || !(inner.t === 'msg' || inner.t === 'loc' || inner.t === 'img' || inner.t === 'blob' || inner.t === 'meet')) return null
       return { t: 'g-c', gid: c.gid, c: inner }
     }
     default:

@@ -1,9 +1,12 @@
 # Chiamate di gruppo — progetto
 
-> **Stato:** il punto 1 (solo audio, fino a 8 persone, in maglia) è implementato in
-> `src/lib/groupCalls.ts`. I nomi effettivi dei messaggi sono `gc-in` (sono dentro, oppure
-> "ricollegati a me", con STUN se richiesto), `gc-out`, `gc-offer` e `gc-ans`: l'annuncio e
-> l'entrata sono un unico messaggio. Video e indicatore avanzato restano da fare.
+> **Stato:** i punti 1 e 2 sono implementati in `src/lib/groupCalls.ts`: audio fino a 8 persone e
+> video fino a 4, in maglia. I nomi effettivi dei messaggi sono `gc-in` (sono dentro, oppure
+> "ricollegati a me", con STUN se richiesto), `gc-out`, `gc-offer`, `gc-ans` e `gc-cam` (fotocamera
+> accesa o spenta). Il canale video si negozia sempre, vuoto a fotocamera spenta: accendere e
+> spegnere è un `replaceTrack`, senza rinegoziare. Il tetto di qualità scende con il numero di
+> collegamenti (`VideoAdapter.setTop`: 720p con 1, 480p con 2, 360p con 3). Restano da fare il
+> video solo di chi parla e l'instradamento da un membro.
 
 Requisito fisso: **tutto decentralizzato**. Niente server multimediali (SFU, MCU), niente TURN.
 Audio e video vanno da telefono a telefono. Il solo aiuto esterno ammesso, come per le chiamate a

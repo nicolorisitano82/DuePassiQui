@@ -1,7 +1,7 @@
 import { finalizeEvent } from 'nostr-tools/pure'
 import { createDeleteAuth, createUploadAuth, encodeAuthorizationHeader } from 'nostr-tools/nipb7'
 import { BLOSSOM_SERVERS } from './config'
-import { isVideoMime, maxBytesFor, type MediaMime } from './protocol'
+import { isAudioMime, isVideoMime, maxBytesFor, type MediaMime } from './protocol'
 import { probeVideo } from './video'
 import { tr } from '../i18n'
 
@@ -130,6 +130,13 @@ export async function downloadDecrypt(ref: BlobRef, onProgress?: (fraction: numb
   const blob = new Blob([plain], { type: ref.mime })
   if (video) {
     await probeVideo(blob) // lancia se non è un video leggibile
+  } else if (isAudioMime(ref.mime)) {
+    // Vocale: lo legge l'elemento <audio>; i primi byte devono essere di un contenitore audio noto.
+    const head = new Uint8Array(plain.slice(0, 12))
+    const webm = head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3
+    const mp4 = String.fromCharCode(...head.slice(4, 8)) === 'ftyp'
+    const ogg = String.fromCharCode(...head.slice(0, 4)) === 'OggS'
+    if (!webm && !mp4 && !ogg) throw new Error(tr().err.notAudio)
   } else {
     try {
       ;(await createImageBitmap(blob)).close()
