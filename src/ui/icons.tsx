@@ -178,3 +178,14 @@ export const IconFlip = (p: P) => (
     <path d="M9.2 12.2a3 3 0 0 1 5.2-1.6M14.8 13a3 3 0 0 1-5.2 1.6M14.6 9.4v1.4h-1.4M9.4 16.2v-1.4h1.4" />
   </Svg>
 )
+
+/** Gruppo: tre persone. */
+export const IconGroup = (p: P) => (
+  <Svg {...p}>
+    <circle cx="12" cy="8" r="3.2" />
+    <path d="M6 19.5c.7-3.1 3.1-5 6-5s5.3 1.9 6 5" />
+    <circle cx="5.2" cy="10.2" r="2.3" />
+    <circle cx="18.8" cy="10.2" r="2.3" />
+    <path d="M1.8 17.5c.4-1.9 1.7-3.1 3.4-3.3M22.2 17.5c-.4-1.9-1.7-3.1-3.4-3.3" />
+  </Svg>
+)

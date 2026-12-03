@@ -9,6 +9,7 @@ import {
   INBOX_POOL,
   KIND_PRESENCE,
   LOCATION_SHARE_TTL_MS,
+  MAX_GROUP_MEMBERS,
   MAX_PENDING_REQUESTS,
   MAX_SEND_ATTEMPTS,
   PEER_TTL_MS,
@@ -28,6 +29,7 @@ import { areaOf, cellDistanceKm, cellOf, preciseFix, watchFix, type Fix } from '
 import { compressPhoto, prepareGif, preparePhoto } from './image'
 import { prepareVideo, probeVideo } from './video'
 import {
+  cleanGroupName,
   cleanProfile,
   decodePayload,
   encodePayload,
@@ -39,6 +41,8 @@ import {
   isVideoMime,
   GIF_MIME,
   type ContentPayload,
+  type GroupMember,
+  type GroupPayload,
   type Radius,
   type ViewTimer,
   type Payload,
@@ -54,7 +58,7 @@ import { tr } from '../i18n'
 
 export type Delivery = 'sending' | 'sent' | 'delivered' | 'failed'
 type From = 'me' | 'them'
-type Base = { id: string; at: number }
+type Base = { id: string; at: number; author?: string } // author: chi ha scritto (solo nei gruppi)
 
 export type Msg =
   | (Base & { from: From; kind: 'text'; text: string; delivery?: Delivery })
@@ -79,8 +83,22 @@ export type Msg =
 
 export type ConvStatus = 'outgoing' | 'incoming' | 'active' | 'declined' | 'closed'
 
+/**
+ * Gruppo: l'elenco dei membri (me compreso), nell'ordine di ingresso. `admin` lo aggiorna e lo
+ * invia a tutti con una versione crescente `v`. `invited`: inviti in attesa (solo per l'admin).
+ */
+export type GroupInfo = {
+  admin: string
+  v: number
+  members: GroupMember[]
+  invited: GroupMember[]
+  invitedBy?: string
+}
+
 export type Conv = {
+  /** Chiave della conversazione: la chiave dell'altra persona, o l'id del gruppo. */
   pubkey: string
+  group?: GroupInfo
   status: ConvStatus
   profile: Profile
   messages: Msg[]
@@ -183,10 +201,21 @@ const randomHex = (bytes: number) =>
 let msgCounter = 0
 const localId = () => `l${Date.now()}-${msgCounter++}`
 const uniq = (xs: string[]) => [...new Set(xs)]
+const isGroupPayload = (p: Payload): p is GroupPayload => p.t.startsWith('g-')
 
 type Outgoing = {
   pubkey: string
   payload: ContentPayload
+  attempts: number
+  timer?: ReturnType<typeof setTimeout>
+}
+
+/** Contenuto di gruppo in consegna: `pending` = membri che non hanno ancora confermato. */
+type GroupOutgoing = {
+  gid: string
+  payload: ContentPayload
+  pending: Set<string>
+  acked: number
   attempts: number
   timer?: ReturnType<typeof setTimeout>
 }
@@ -220,7 +249,12 @@ class Session {
   private inboxOf = new Map<string, string[]>()
   private declaredInbox = new Map<string, string[]>()
   private outbox = new Map<string, Outgoing>()
-  private uploads = new Map<string, { pubkey: string; up: Uploaded; expiresAt: number; timer: ReturnType<typeof setTimeout> }>()
+  private gOutbox = new Map<string, GroupOutgoing>()
+  /** File caricati; `waiting`: nei gruppi, chi non l'ha ancora scaricato. */
+  private uploads = new Map<
+    string,
+    { pubkey: string; up: Uploaded; expiresAt: number; timer: ReturnType<typeof setTimeout>; waiting?: Set<string> }
+  >()
   private objectUrls: string[] = []
   private viewTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private hiddenAt = 0
@@ -295,6 +329,7 @@ class Session {
       blocked: this.state.blocked,
       seen: this.seen,
       outbox: [...this.outbox].map(([mid, o]) => ({ mid, pubkey: o.pubkey, payload: o.payload })),
+      goutbox: [...this.gOutbox].map(([mid, o]) => ({ mid, gid: o.gid, payload: o.payload, pending: [...o.pending] })),
       uploads: [...this.uploads].map(([mid, u]) => ({
         mid, pubkey: u.pubkey, up: u.up, expiresAt: u.expiresAt,
       })),
@@ -493,6 +528,11 @@ class Session {
       this.outbox.set(o.mid, { pubkey: o.pubkey, payload: o.payload, attempts: 0 })
       void this.attempt(o.mid)
     }
+    for (const o of saved.goutbox) {
+      if (this.state.convs[o.gid]?.status !== 'active') continue
+      this.gOutbox.set(o.mid, { gid: o.gid, payload: o.payload, pending: new Set(o.pending), acked: 0, attempts: 0 })
+      void this.gAttempt(o.mid)
+    }
     for (const u of saved.uploads) {
       const left = u.expiresAt - Date.now()
       this.uploads.set(u.mid, {
@@ -507,7 +547,8 @@ class Session {
     const active = Object.values(this.state.convs).filter((c) => c.status === 'active')
     await Promise.race([
       Promise.allSettled([
-        ...active.map((c) => this.send(c.pubkey, { t: 'bye' })),
+        ...active.filter((c) => !c.group).map((c) => this.send(c.pubkey, { t: 'bye' })),
+        ...active.filter((c) => c.group).flatMap((c) => this.toMembers(c, { t: 'g-leave', gid: c.pubkey })),
         ...this.publishPresence(true),
         ...this.deleteAllUploads(),
       ]),
@@ -530,6 +571,8 @@ class Session {
     window.removeEventListener('online', this.resume)
     this.outbox.forEach((o) => clearTimeout(o.timer))
     this.outbox.clear()
+    this.gOutbox.forEach((o) => clearTimeout(o.timer))
+    this.gOutbox.clear()
     this.uploads.forEach((u) => clearTimeout(u.timer))
     this.uploads.clear()
     this.viewTimers.forEach((t) => clearTimeout(t))
@@ -563,9 +606,11 @@ class Session {
       return
     }
     this.deleteAllUploads()
-    Object.values(this.state.convs)
-      .filter((c) => c.status === 'active')
-      .forEach((c) => void this.send(c.pubkey, { t: 'bye' }))
+    for (const c of Object.values(this.state.convs)) {
+      if (c.status !== 'active') continue
+      if (c.group) this.toMembers(c, { t: 'g-leave', gid: c.pubkey })
+      else void this.send(c.pubkey, { t: 'bye' })
+    }
   }
 
   /** Ritorno in primo piano dopo un po': i socket potrebbero essere morti, si riparte. */
@@ -757,7 +802,9 @@ class Session {
   }
 
   private onPayload(from: string, p: Payload) {
+    if (isGroupPayload(p)) return this.onGroupPayload(from, p)
     const conv = this.state.convs[from]
+    if (conv?.group) return // una chiave di gruppo non è una persona
     const at = Date.now()
 
     if (p.t === 'req') {
@@ -846,11 +893,13 @@ class Session {
     if (p.t === 'blob') void this.receiveBlob(from, p)
   }
 
-  private async receiveBlob(from: string, p: Extract<Payload, { t: 'blob' }>) {
+  /** `from`: la conversazione (persona o gruppo). `author`: nei gruppi, chi ha inviato il file. */
+  private async receiveBlob(from: string, p: Extract<Payload, { t: 'blob' }>, author?: string) {
     const epoch = this.epoch
     const media = isVideoMime(p.mime) ? 'video' : 'image'
     this.pushMsg(from, {
       id: p.mid, at: Date.now(), from: 'them', kind: 'media', media, state: 'loading', progress: 0, gif: p.mime === GIF_MIME,
+      ...(author ? { author } : {}),
       ...(p.ttl ? { ttl: p.ttl } : {}),
     })
     if (!isAllowedBlobUrl(p.url)) {
@@ -867,7 +916,8 @@ class Session {
       if (epoch !== this.epoch) return
       const duration = media === 'video' ? (await probeVideo(blob)).duration : undefined
       this.updateMsg(from, p.mid, { state: 'ready', url: this.trackUrl(blob), progress: 1, duration })
-      void this.send(from, { t: 'got', mid: p.mid })
+      if (author) void this.send(author, { t: 'g-got', gid: from, mid: p.mid })
+      else void this.send(from, { t: 'got', mid: p.mid })
     } catch (e) {
       if (epoch === this.epoch) this.updateMsg(from, p.mid, { state: 'failed', note: (e as Error).message })
     }
@@ -888,7 +938,7 @@ class Session {
     const until = Date.now() + ms
     this.updateMsg(pubkey, mid, { viewingUntil: until })
     this.viewTimers.set(mid, setTimeout(() => this.expireTimed(pubkey, mid), ms))
-    void this.send(pubkey, { t: 'seen', mid })
+    if (!this.state.convs[pubkey]?.group) void this.send(pubkey, { t: 'seen', mid })
     return until
   }
 
@@ -923,6 +973,8 @@ class Session {
 
   /** Invio con conferma di ricezione e reinvio automatico. */
   private sendContent(pubkey: string, payload: ContentPayload) {
+    const conv = this.state.convs[pubkey]
+    if (conv?.group) return this.gSend(conv, payload)
     const o: Outgoing = { pubkey, payload, attempts: 0 }
     this.outbox.set(payload.mid, o)
     void this.attempt(payload.mid)
@@ -944,6 +996,13 @@ class Session {
   }
 
   retry(pubkey: string, mid: string) {
+    const g = this.gOutbox.get(mid)
+    if (g && g.gid === pubkey && this.state.convs[pubkey]?.status === 'active') {
+      clearTimeout(g.timer)
+      g.attempts = 0
+      void this.gAttempt(mid)
+      return
+    }
     const o = this.outbox.get(mid)
     if (!o || o.pubkey !== pubkey || this.state.convs[pubkey]?.status !== 'active') return
     clearTimeout(o.timer)
@@ -952,6 +1011,11 @@ class Session {
   }
 
   private cancelOutbox(pubkey: string) {
+    for (const [mid, o] of this.gOutbox) {
+      if (o.gid !== pubkey) continue
+      clearTimeout(o.timer)
+      this.gOutbox.delete(mid)
+    }
     for (const [mid, o] of this.outbox) {
       if (o.pubkey !== pubkey) continue
       clearTimeout(o.timer)
@@ -1004,9 +1068,11 @@ class Session {
       const up = await uploadEncrypted(prepared, sk)
       if (epoch !== this.epoch) return void deleteUploaded(up, sk).catch(() => {})
       // I file restano sul server al massimo BLOB_DELETE_AFTER_MS anche se nessuno li scarica.
+      const conv = this.state.convs[pubkey]
       this.uploads.set(mid, {
         pubkey, up, expiresAt: Date.now() + BLOB_DELETE_AFTER_MS,
         timer: setTimeout(() => void this.deleteUpload(mid), BLOB_DELETE_AFTER_MS),
+        ...(conv?.group ? { waiting: new Set(this.otherMembers(conv)) } : {}),
       })
       this.updateMsg(pubkey, mid, { state: 'ready' })
       const { url: link, sha256, size, key, iv, mime } = up
@@ -1122,6 +1188,7 @@ class Session {
   async closeChat(pubkey: string) {
     const c = this.state.convs[pubkey]
     if (!c) return
+    if (c.group) return this.leaveGroup(pubkey)
     this.cancelOutbox(pubkey)
     this.calls.endWith(pubkey)
     if (c.status === 'active') void this.send(pubkey, { t: 'bye' })
@@ -1131,6 +1198,7 @@ class Session {
   }
 
   block(pubkey: string) {
+    if (this.state.convs[pubkey]?.group) return
     void this.closeChat(pubkey)
     const peers = { ...this.state.peers }
     delete peers[pubkey]
@@ -1140,6 +1208,316 @@ class Session {
   markRead(pubkey: string) {
     const c = this.state.convs[pubkey]
     if (c && c.unread) this.setConv({ ...c, unread: 0 })
+  }
+  // ---------- Gruppi ----------
+  //
+  // Nessun server di gruppo e nessuna chiave condivisa: ogni messaggio è una normale busta NIP-17
+  // per ciascun membro. Chi riceve verifica che il mittente sia nell'elenco dei membri.
+
+  /** Io come membro di un gruppo: nickname e relay su cui ricevo. */
+  private meAsMember(): GroupMember {
+    return { pk: this.pk ?? '', n: this.myNick(), ib: this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)) }
+  }
+
+  /** Gli altri membri (esclusi quelli bloccati). */
+  private otherMembers(c: Conv): string[] {
+    return (c.group?.members ?? []).map((m) => m.pk).filter((pk) => pk !== this.pk && !this.state.blocked.includes(pk))
+  }
+
+  /** Invia a tutti gli altri membri (o a `to`). */
+  private toMembers(c: Conv, p: Payload, to = this.otherMembers(c)): Promise<boolean>[] {
+    return to.map((pk) => this.send(pk, p))
+  }
+
+  private setGroup(gid: string, patch: Partial<GroupInfo>) {
+    const c = this.state.convs[gid]
+    if (c?.group) this.setConv({ ...c, group: { ...c.group, ...patch }, updatedAt: Date.now() })
+  }
+
+  private sys(key: string, text: string) {
+    this.pushMsg(key, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text })
+  }
+
+  /** L'admin invia a tutti (compresi `extra`, es. chi è appena stato rimosso) l'elenco aggiornato. */
+  private publishMembers(gid: string, extra: string[] = []) {
+    const c = this.state.convs[gid]
+    if (!c?.group || c.group.admin !== this.pk) return
+    const { v, admin, members } = c.group
+    const p: Payload = { t: 'g-mem', gid, name: c.profile.nick, v, admin, members }
+    this.toMembers(c, p, uniq([...this.otherMembers(c), ...extra]))
+  }
+
+  /** Persone che posso invitare: chi è in zona e chi è in una chat privata attiva. */
+  groupCandidates(gid?: string): GroupMember[] {
+    const g = gid ? this.state.convs[gid]?.group : undefined
+    const taken = new Set([...(g?.members ?? []), ...(g?.invited ?? [])].map((m) => m.pk))
+    const out = new Map<string, GroupMember>()
+    for (const c of Object.values(this.state.convs)) {
+      if (!c.group && c.status === 'active') out.set(c.pubkey, { pk: c.pubkey, n: c.profile.nick, ib: this.declaredInbox.get(c.pubkey) ?? [] })
+    }
+    for (const p of Object.values(this.state.peers)) {
+      if (!out.has(p.pubkey)) out.set(p.pubkey, { pk: p.pubkey, n: p.nick, ib: p.inbox })
+    }
+    return [...out.values()].filter((m) => !taken.has(m.pk) && !this.state.blocked.includes(m.pk))
+  }
+
+  /** Crea un gruppo e invita le persone scelte. Ritorna l'id del gruppo. */
+  createGroup(name: string, invitees: string[], text = ''): string | null {
+    const n = cleanGroupName(name)
+    if (!n || !this.pk) return null
+    const gid = randomHex(32)
+    this.setConv({
+      pubkey: gid,
+      status: 'active',
+      profile: { nick: n, description: '', tags: [] },
+      group: { admin: this.pk, v: 1, members: [this.meAsMember()], invited: [] },
+      messages: [{ id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().groups.created }],
+      unread: 0,
+      updatedAt: Date.now(),
+    })
+    for (const pk of invitees.slice(0, MAX_GROUP_MEMBERS - 1)) void this.inviteToGroup(gid, pk, text)
+    return gid
+  }
+
+  /** Invita una persona (solo l'admin). L'invito mostra chi c'è già nel gruppo. */
+  async inviteToGroup(gid: string, pk: string, text = '') {
+    const c = this.state.convs[gid]
+    const g = c?.group
+    if (!c || !g || c.status !== 'active' || g.admin !== this.pk) return
+    if (g.members.length + g.invited.length >= MAX_GROUP_MEMBERS) return
+    const who = this.groupCandidates(gid).find((m) => m.pk === pk)
+    if (!who) return
+    this.noteInbox(pk, who.ib)
+    this.setGroup(gid, { invited: [...g.invited, who] })
+    this.sys(gid, tr().groups.invited(who.n))
+    const ok = await this.send(pk, {
+      t: 'g-inv', gid, name: c.profile.nick, v: g.v, admin: g.admin, members: g.members, text: text.trim(),
+    })
+    if (!ok) this.failNotice(gid)
+  }
+
+  /** Accetto un invito: lo dico all'admin, che aggiorna l'elenco per tutti. */
+  async acceptGroup(gid: string) {
+    const c = this.state.convs[gid]
+    if (!c?.group || c.status !== 'incoming' || !this.pk) return
+    const me = this.meAsMember()
+    this.updateConv(gid, { status: 'active', group: { ...c.group, members: [...c.group.members, me] } })
+    this.sys(gid, tr().groups.youJoined)
+    if (!(await this.send(c.group.admin, { t: 'g-join', gid, n: me.n, ib: me.ib }))) this.failNotice(gid)
+  }
+
+  async declineGroup(gid: string) {
+    const c = this.state.convs[gid]
+    if (!c?.group || c.status !== 'incoming') return
+    const convs = { ...this.state.convs }
+    delete convs[gid]
+    this.set({ convs })
+    await this.send(c.group.admin, { t: 'g-dec', gid })
+  }
+
+  /** Esco dal gruppo: lo dico a tutti e lo tolgo dalla lista. */
+  leaveGroup(gid: string) {
+    const c = this.state.convs[gid]
+    if (!c?.group) return
+    this.cancelOutbox(gid)
+    if (c.status === 'active') this.toMembers(c, { t: 'g-leave', gid })
+    if (c.status === 'incoming') void this.send(c.group.admin, { t: 'g-dec', gid })
+    const convs = { ...this.state.convs }
+    delete convs[gid]
+    this.set({ convs })
+  }
+
+  /** L'admin toglie un membro (o ritira un invito). */
+  removeFromGroup(gid: string, pk: string) {
+    const c = this.state.convs[gid]
+    const g = c?.group
+    if (!c || !g || g.admin !== this.pk || pk === this.pk) return
+    const m = g.members.find((x) => x.pk === pk) ?? g.invited.find((x) => x.pk === pk)
+    if (!m) return
+    this.setGroup(gid, {
+      members: g.members.filter((x) => x.pk !== pk),
+      invited: g.invited.filter((x) => x.pk !== pk),
+      v: g.v + 1,
+    })
+    this.dropPending(gid, pk)
+    this.sys(gid, tr().groups.removed(m.n))
+    this.publishMembers(gid, [pk])
+  }
+
+  /** Un membro uscito non deve più confermare né scaricare nulla. */
+  private dropPending(gid: string, pk: string) {
+    for (const [mid, o] of this.gOutbox) if (o.gid === gid && o.pending.delete(pk)) this.gSettle(mid)
+    for (const [mid, u] of this.uploads) if (u.pubkey === gid && u.waiting?.delete(pk) && !u.waiting.size) void this.deleteUpload(mid)
+  }
+
+  /** Invio a tutti i membri con conferma di ricezione da ciascuno e reinvio a chi manca. */
+  private gSend(c: Conv, payload: ContentPayload) {
+    const pending = new Set(this.otherMembers(c))
+    this.gOutbox.set(payload.mid, { gid: c.pubkey, payload, pending, acked: 0, attempts: 0 })
+    if (!pending.size) {
+      // Da soli nel gruppo: niente da consegnare.
+      this.gOutbox.delete(payload.mid)
+      this.updateMsg(c.pubkey, payload.mid, { delivery: 'sent' })
+      return
+    }
+    void this.gAttempt(payload.mid)
+  }
+
+  private async gAttempt(mid: string) {
+    const o = this.gOutbox.get(mid)
+    const c = o && this.state.convs[o.gid]
+    if (!o || !c) return
+    o.attempts++
+    if (!o.acked) this.updateMsg(o.gid, mid, { delivery: 'sending' })
+    const results = await Promise.all(this.toMembers(c, { t: 'g-c', gid: o.gid, c: o.payload }, [...o.pending]))
+    if (this.gOutbox.get(mid) !== o) return
+    if (results.some(Boolean) && !o.acked) this.updateMsg(o.gid, mid, { delivery: 'sent' })
+    o.timer = setTimeout(() => {
+      if (this.gOutbox.get(mid) !== o) return
+      if (o.attempts < MAX_SEND_ATTEMPTS) void this.gAttempt(mid)
+      else if (!o.acked) this.updateMsg(o.gid, mid, { delivery: 'failed' }) // resta in coda per "Riprova"
+      else this.gOutbox.delete(mid) // arrivato ad almeno una persona: chi manca lo perde
+    }, ACK_TIMEOUT_MS)
+  }
+
+  /** Consegnato a tutti → doppia spunta. */
+  private gSettle(mid: string) {
+    const o = this.gOutbox.get(mid)
+    if (!o || o.pending.size) return
+    clearTimeout(o.timer)
+    this.gOutbox.delete(mid)
+    this.updateMsg(o.gid, mid, { delivery: 'delivered' })
+  }
+
+  private onGroupPayload(from: string, p: GroupPayload) {
+    const c = this.state.convs[p.gid]
+    const g = c?.group
+    if (c && !g) return // id già usato da una chat privata: ignorato
+    const T = tr().groups
+    const isMember = !!g?.members.some((m) => m.pk === from)
+    const nickOf = (pk: string) => g?.members.find((m) => m.pk === pk)?.n ?? g?.invited.find((m) => m.pk === pk)?.n ?? '—'
+
+    switch (p.t) {
+      case 'g-inv': {
+        if (from !== p.admin || p.members.some((m) => m.pk === this.pk)) return
+        if (c) return // già invitato o già dentro
+        const pending = Object.values(this.state.convs).filter((x) => x.status === 'incoming').length
+        if (pending >= MAX_PENDING_REQUESTS) return
+        p.members.forEach((m) => this.noteInbox(m.pk, m.ib))
+        const at = Date.now()
+        this.setConv({
+          pubkey: p.gid,
+          status: 'incoming',
+          profile: { nick: p.name, description: '', tags: [] },
+          group: { admin: p.admin, v: p.v, members: p.members, invited: [], invitedBy: from },
+          messages: p.text ? [{ id: localId(), at, from: 'them', author: from, kind: 'text', text: p.text }] : [],
+          unread: 1,
+          updatedAt: at,
+        })
+        return
+      }
+      case 'g-join': {
+        if (!g || c.status !== 'active' || g.admin !== this.pk) return
+        if (g.members.some((m) => m.pk === from)) return void this.publishMembers(p.gid) // conferma persa: si rimanda
+        if (!g.invited.some((m) => m.pk === from) || g.members.length >= MAX_GROUP_MEMBERS) return
+        this.noteInbox(from, p.ib)
+        this.setGroup(p.gid, {
+          members: [...g.members, { pk: from, n: p.n, ib: p.ib }],
+          invited: g.invited.filter((m) => m.pk !== from),
+          v: g.v + 1,
+        })
+        this.sys(p.gid, T.joined(p.n))
+        this.publishMembers(p.gid)
+        return
+      }
+      case 'g-dec': {
+        if (!g || g.admin !== this.pk || !g.invited.some((m) => m.pk === from)) return
+        this.setGroup(p.gid, { invited: g.invited.filter((m) => m.pk !== from) })
+        this.sys(p.gid, T.declined(nickOf(from)))
+        return
+      }
+      case 'g-mem': {
+        if (!g || c.status === 'closed') return
+        // Vale solo l'admin attuale, o chi gli succede se l'admin è uscito.
+        // (anche se il suo "esco" non mi è ancora arrivato: il nuovo elenco non lo contiene più).
+        const successor = g.members.find((m) => m.pk !== g.admin)?.pk
+        const okSender = from === g.admin || (from === successor && !p.members.some((m) => m.pk === g.admin))
+        if (!okSender || p.admin !== from || p.v <= g.v) return
+        p.members.forEach((m) => this.noteInbox(m.pk, m.ib))
+        const inside = p.members.some((m) => m.pk === this.pk)
+        if (!inside && c.status === 'active') {
+          this.cancelOutbox(p.gid)
+          this.updateConv(p.gid, { status: 'closed', group: { ...g, v: p.v, members: p.members, admin: p.admin } })
+          this.sys(p.gid, T.youWereRemoved)
+          return
+        }
+        if (c.status === 'active') {
+          const before = new Set(g.members.map((m) => m.pk))
+          const after = new Set(p.members.map((m) => m.pk))
+          for (const m of p.members) if (!before.has(m.pk) && m.pk !== this.pk) this.sys(p.gid, T.joined(m.n))
+          for (const m of g.members) if (!after.has(m.pk) && m.pk !== this.pk) {
+            this.sys(p.gid, T.gone(m.n))
+            this.dropPending(p.gid, m.pk)
+          }
+          if (p.admin !== g.admin && p.admin !== this.pk) this.sys(p.gid, T.newAdmin(p.members.find((m) => m.pk === p.admin)?.n ?? '—'))
+        }
+        this.updateConv(p.gid, { profile: { ...c.profile, nick: p.name }, group: { ...g, v: p.v, admin: p.admin, members: p.members } })
+        return
+      }
+      case 'g-leave': {
+        if (!g || !isMember || from === this.pk) return
+        const members = g.members.filter((m) => m.pk !== from)
+        this.dropPending(p.gid, from)
+        if (c.status === 'active') this.sys(p.gid, T.left(nickOf(from)))
+        let admin = g.admin
+        let v = g.v
+        if (from === g.admin) {
+          // Successione: il primo membro rimasto, nell'ordine di ingresso. Tutti calcolano lo stesso.
+          admin = members[0]?.pk ?? ''
+          if (admin === this.pk) {
+            v += 1
+            this.sys(p.gid, T.youAreAdmin)
+          } else if (admin && c.status === 'active') this.sys(p.gid, T.newAdmin(members[0].n))
+        } else if (g.admin === this.pk) v += 1
+        this.updateConv(p.gid, { group: { ...g, members, admin, v } })
+        if (admin === this.pk) this.publishMembers(p.gid)
+        if (c.status === 'incoming' && !members.length) {
+          const convs = { ...this.state.convs }
+          delete convs[p.gid]
+          this.set({ convs })
+        }
+        return
+      }
+      case 'g-c': {
+        if (!g || c.status !== 'active' || !isMember || from === this.pk) return
+        void this.send(from, { t: 'g-ack', gid: p.gid, mid: p.c.mid })
+        const key = `${p.gid}:${from}:${p.c.mid}`
+        if (this.seen.has(key)) return
+        this.seen.add(key)
+        const at = Date.now()
+        const x = p.c
+        const base = { id: x.mid, at, from: 'them' as const, author: from }
+        if (x.t === 'msg') this.pushMsg(p.gid, { ...base, kind: 'text', text: x.text })
+        if (x.t === 'loc') this.pushMsg(p.gid, { ...base, kind: 'loc', lat: x.lat, lon: x.lon, acc: x.acc, exp: x.exp })
+        if (x.t === 'img') this.pushMsg(p.gid, { ...base, kind: 'media', media: 'image', state: 'ready', url: x.data, ...(x.ttl ? { ttl: x.ttl } : {}) })
+        if (x.t === 'blob') void this.receiveBlob(p.gid, x, from)
+        return
+      }
+      case 'g-ack': {
+        const o = this.gOutbox.get(p.mid)
+        if (!o || o.gid !== p.gid || !o.pending.delete(from)) return
+        o.acked++
+        if (o.acked === 1) this.updateMsg(o.gid, p.mid, { delivery: 'sent' })
+        this.gSettle(p.mid)
+        return
+      }
+      case 'g-got': {
+        const u = this.uploads.get(p.mid)
+        if (!u || u.pubkey !== p.gid || !u.waiting?.delete(from)) return
+        if (!u.waiting.size) void this.deleteUpload(p.mid)
+        return
+      }
+    }
   }
 }
 

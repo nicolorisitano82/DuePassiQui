@@ -16,6 +16,8 @@ import {
   INBOX_POOL,
   DEFAULT_RADIUS_KM,
   GEOHASH_PRECISION,
+  MAX_GROUP_MEMBERS,
+  MAX_GROUP_NAME,
   RADIUS_OPTIONS,
   VIEW_TIMERS,
 } from './config'
@@ -139,6 +141,25 @@ export type Payload =
   | { t: 'call'; cid: string; video: boolean; stun: boolean; sdp: string } // offerta di chiamata
   | { t: 'call-ans'; cid: string; sdp: string } // risposta
   | { t: 'call-end'; cid: string; reason: CallEndReason } // fine, rifiuto, occupato, errore
+  // Gruppi: vedi GroupPayload.
+  | GroupPayload
+
+/**
+ * Gruppi senza server: ogni messaggio è cifrato e consegnato a ciascun membro (come una chat
+ * privata, uno per uno). Il mittente è autenticato dal sigillo NIP-17: nessuno può parlare a nome
+ * di un altro. L'elenco dei membri lo tiene chi ha creato il gruppo (admin); se esce, il ruolo
+ * passa al membro successivo nell'elenco, calcolato allo stesso modo da tutti.
+ */
+export type GroupMember = { pk: string; n: string; ib: string[] }
+export type GroupPayload =
+  | { t: 'g-inv'; gid: string; name: string; v: number; admin: string; members: GroupMember[]; text: string } // invito (admin → invitato)
+  | { t: 'g-join'; gid: string; n: string; ib: string[] } // invito accettato (invitato → admin)
+  | { t: 'g-dec'; gid: string } // invito rifiutato
+  | { t: 'g-mem'; gid: string; name: string; v: number; admin: string; members: GroupMember[] } // elenco membri (admin → tutti)
+  | { t: 'g-leave'; gid: string } // esco dal gruppo (→ tutti)
+  | { t: 'g-c'; gid: string; c: ContentPayload } // contenuto (→ tutti)
+  | { t: 'g-ack'; gid: string; mid: string } // contenuto ricevuto (→ autore)
+  | { t: 'g-got'; gid: string; mid: string } // file scaricato (→ autore)
 
 export type CallEndReason = 'hangup' | 'decline' | 'busy' | 'failed' | 'timeout'
 const CALL_END: CallEndReason[] = ['hangup', 'decline', 'busy', 'failed', 'timeout']
@@ -153,6 +174,29 @@ export function encodePayload(p: Payload): string {
 const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
 const isMid = (x: unknown): x is string => typeof x === 'string' && /^[0-9a-f]{16}$/.test(x)
 const isHex64 = (x: unknown): x is string => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x)
+const isGroupName = (x: unknown): x is string => typeof x === 'string' && cleanGroupName(x).length >= 1
+
+/** Nome del gruppo: stesse regole del nickname, un po' più lungo. */
+export function cleanGroupName(n: string): string {
+  return n
+    .normalize('NFC')
+    .replace(/[\p{C}\u200B-\u200F\u2028-\u202F\u2060-\u206F]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_GROUP_NAME)
+}
+
+function parseMembers(x: unknown): GroupMember[] | null {
+  if (!Array.isArray(x) || x.length < 1 || x.length > MAX_GROUP_MEMBERS) return null
+  const out: GroupMember[] = []
+  for (const m of x) {
+    if (!m || !isHex64(m.pk) || typeof m.n !== 'string' || !isValidNick(m.n)) return null
+    if (out.some((o) => o.pk === m.pk)) return null
+    out.push({ pk: m.pk, n: cleanNick(m.n), ib: cleanInbox(m.ib) })
+  }
+  return out
+}
+
 const isB64 = (x: unknown, bytes: number): x is string =>
   typeof x === 'string' && /^[A-Za-z0-9+/]+=*$/.test(x) && x.length === Math.ceil(bytes / 3) * 4
 
@@ -215,6 +259,32 @@ export function decodePayload(content: string): Payload | null {
     case 'call-end':
       if (!isMid(c.cid) || !CALL_END.includes(c.reason as CallEndReason)) return null
       return { t: 'call-end', cid: c.cid, reason: c.reason as CallEndReason }
+    case 'g-inv':
+    case 'g-mem': {
+      if (!isHex64(c.gid) || !isGroupName(c.name) || !isHex64(c.admin)) return null
+      if (typeof c.v !== 'number' || !Number.isInteger(c.v) || c.v < 1) return null
+      const members = parseMembers(c.members)
+      if (!members || !members.some((m) => m.pk === c.admin)) return null
+      const base = { gid: c.gid, name: cleanGroupName(c.name), v: c.v, admin: c.admin, members }
+      if (c.t === 'g-mem') return { t: 'g-mem', ...base }
+      return { t: 'g-inv', ...base, text: typeof c.text === 'string' ? c.text.slice(0, MAX_MESSAGE) : '' }
+    }
+    case 'g-join':
+      if (!isHex64(c.gid) || typeof c.n !== 'string' || !isValidNick(c.n)) return null
+      return { t: 'g-join', gid: c.gid, n: cleanNick(c.n), ib: cleanInbox(c.ib) }
+    case 'g-dec':
+    case 'g-leave':
+      return isHex64(c.gid) ? { t: c.t, gid: c.gid } : null
+    case 'g-ack':
+    case 'g-got':
+      return isHex64(c.gid) && isMid(c.mid) ? { t: c.t, gid: c.gid, mid: c.mid } : null
+    case 'g-c': {
+      if (!isHex64(c.gid) || !c.c || typeof c.c !== 'object') return null
+      // Il contenuto ha le stesse regole dei messaggi privati.
+      const inner = decodePayload(JSON.stringify({ ...(c.c as object), app: APP_TAG }))
+      if (!inner || !(inner.t === 'msg' || inner.t === 'loc' || inner.t === 'img' || inner.t === 'blob')) return null
+      return { t: 'g-c', gid: c.gid, c: inner }
+    }
     default:
       return null
   }

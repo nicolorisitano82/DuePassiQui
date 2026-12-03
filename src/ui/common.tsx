@@ -49,6 +49,43 @@ export function Badge({ pubkey, size = 46 }: { pubkey: string; size?: number }) 
   )
 }
 
+/**
+ * Avatar di un gruppo: le sfere di (fino a) tre membri, raccolte in un cerchio.
+ * Per un gruppo senza altri membri, la sfera dell'id del gruppo.
+ */
+export function GroupBadge({ conv, size = 46 }: { conv: Conv; size?: number }) {
+  const me = session.me
+  const others = (conv.group?.members ?? []).filter((m) => m.pk !== me).slice(0, 3)
+  if (!others.length) return <Badge pubkey={conv.pubkey} size={size} />
+  const small = Math.round(size * (others.length === 1 ? 1 : others.length === 2 ? 0.62 : 0.54))
+  const spots =
+    others.length === 1
+      ? [[0, 0]]
+      : others.length === 2
+        ? [[0, 0], [size - small, size - small]]
+        : [[(size - small) / 2, 0], [0, size - small], [size - small, size - small]]
+  return (
+    <div className="group-badge" style={{ width: size, height: size }} aria-hidden>
+      {others.map((m, i) => (
+        <span key={m.pk} style={{ left: spots[i][0], top: spots[i][1] }}>
+          <Badge pubkey={m.pk} size={small} />
+        </span>
+      ))}
+    </div>
+  )
+}
+
+/** Avatar di una conversazione: persona o gruppo. */
+export function ConvBadge({ conv, size = 46 }: { conv: Conv; size?: number }) {
+  return conv.group ? <GroupBadge conv={conv} size={size} /> : <Badge pubkey={conv.pubkey} size={size} />
+}
+
+/** Nickname di un membro del gruppo (o di chi ha scritto). */
+export function memberNick(conv: Conv, pk?: string): string {
+  if (!pk) return ''
+  return conv.group?.members.find((m) => m.pk === pk)?.n ?? conv.group?.invited.find((m) => m.pk === pk)?.n ?? '—'
+}
+
 /** Schermo largo (tablet orizzontale, desktop): lista e chat affiancate. */
 const WIDE_QUERY = '(min-width: 900px)'
 export function useWide() {
@@ -70,6 +107,13 @@ export function msgPreview(m: Msg | undefined): string {
   if (m.kind === 'loc') return c.location
   const what = m.gif ? 'GIF' : m.media === 'video' ? c.video : c.photo
   return m.ttl ? c.timed(what) : what
+}
+
+/** Anteprima con l'autore: "Tu: …" o, nei gruppi, "Alba: …". */
+export function convPreview(c: Conv, m: Msg | undefined): string {
+  if (!m) return ''
+  const who = m.from === 'me' ? tr().common.you : c.group && m.from === 'them' && m.author ? `${memberNick(c, m.author)}: ` : ''
+  return who + msgPreview(m)
 }
 
 /** Ultimo messaggio "vero" (non di sistema) di una conversazione. */

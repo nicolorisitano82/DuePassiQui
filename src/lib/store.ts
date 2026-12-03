@@ -25,6 +25,7 @@ const MAX_SEEN = 5000
 
 export type SavedUpload = { mid: string; pubkey: string; up: Uploaded; expiresAt: number }
 export type SavedOutgoing = { mid: string; pubkey: string; payload: ContentPayload }
+export type SavedGroupOutgoing = { mid: string; gid: string; payload: ContentPayload; pending: string[] }
 
 export type Saved = {
   v: number
@@ -34,6 +35,7 @@ export type Saved = {
   blocked: string[]
   seen: string[]
   outbox: SavedOutgoing[]
+  goutbox: SavedGroupOutgoing[]
   uploads: SavedUpload[]
 }
 
@@ -66,6 +68,7 @@ export function saveSession(data: {
   blocked: string[]
   seen: Set<string>
   outbox: SavedOutgoing[]
+  goutbox: SavedGroupOutgoing[]
   uploads: SavedUpload[]
 }) {
   const convs = Object.fromEntries(
@@ -79,6 +82,7 @@ export function saveSession(data: {
     blocked: data.blocked,
     seen: [...data.seen].slice(-MAX_SEEN),
     outbox: data.outbox,
+    goutbox: data.goutbox,
     uploads: data.uploads,
   }
   try {
@@ -104,6 +108,7 @@ export function loadSession(): Saved | null {
       blocked: s.blocked ?? [],
       seen: s.seen ?? [],
       outbox: s.outbox ?? [],
+      goutbox: s.goutbox ?? [],
       uploads: s.uploads ?? [],
     }
   } catch {

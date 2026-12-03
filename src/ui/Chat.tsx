@@ -9,9 +9,10 @@ import { GifPicker } from './GifPicker'
 import { WaitScene } from '../three/WaitScene'
 import { useSite } from './site'
 import {
-  IconAlert, IconBack, IconCamera, IconCheck, IconClock, IconDoubleCheck, IconFlame, IconLock, IconMore, IconPhone, IconPin, IconSend, IconVideo,
+  IconAlert, IconBack, IconCamera, IconCheck, IconClock, IconDoubleCheck, IconFlame, IconGroup, IconLock, IconMore, IconPhone, IconPin, IconSend, IconVideo,
 } from './icons'
-import { Badge, Tags, msgPreview, lastMessage, pendingElsewhere, useSession, useTick } from './common'
+import { Badge, ConvBadge, Tags, convPreview, lastMessage, memberNick, pendingElsewhere, useSession, useTick } from './common'
+import { MAX_GROUP_MEMBERS } from '../lib/config'
 
 type MediaMsg = Extract<Msg, { kind: 'media' }>
 
@@ -34,6 +35,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const [picked, setPicked] = useState<File | null>(null)
   const [viewing, setViewing] = useState<string | null>(null)
   const [gifOpen, setGifOpen] = useState(false)
+  const [membersOpen, setMembersOpen] = useState(false)
   const { config } = useSite()
   const endRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -50,6 +52,8 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
 
   if (!conv) return null
   const active = conv.status === 'active'
+  const group = conv.group
+  const G = t.groups
   const viewingMsg = viewing
     ? (conv.messages.find((m) => m.id === viewing && m.kind === 'media') as MediaMsg | undefined)
     : undefined
@@ -111,15 +115,28 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             {elsewhere > 0 && <span className="unread dot">{elsewhere}</span>}
           </button>
         )}
-        <Badge pubkey={pubkey} size={36} />
-        <div className="grow">
+        <ConvBadge conv={conv} size={36} />
+        <div className="grow" onClick={group ? () => setMembersOpen(true) : undefined} role={group ? 'button' : undefined}>
           <div className="who">{conv.profile.nick}</div>
           <div className="sub">
             {active && <IconLock size={12} strokeWidth={2.2} />}
-            {active ? L.encrypted : conv.status === 'outgoing' ? L.waitingAccept : L.inactive}
+            {group
+              ? active
+                ? `${G.members(group.members.length)} · ${L.encrypted}`
+                : G.status[conv.status]
+              : active
+                ? L.encrypted
+                : conv.status === 'outgoing'
+                  ? L.waitingAccept
+                  : L.inactive}
           </div>
         </div>
-        {active && config.calls.enabled && (
+        {group && (
+          <button className="icon accent" onClick={() => setMembersOpen(true)} aria-label={G.membersTitle} title={G.membersTitle}>
+            <IconGroup size={23} />
+          </button>
+        )}
+        {!group && active && config.calls.enabled && (
           <>
             <button className="icon accent" onClick={() => void session.calls.start(pubkey, false)} aria-label={t.call.startVoice} title={t.call.startVoice}>
               <IconPhone size={21} />
@@ -134,10 +151,21 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
         </button>
         {menu && (
           <div className="menu" onClick={() => setMenu(false)}>
-            <button onClick={() => session.closeChat(pubkey)}>{L.close}</button>
-            <button className="danger" onClick={() => session.block(pubkey)}>
-              {L.block}
-            </button>
+            {group ? (
+              <>
+                <button onClick={() => setMembersOpen(true)}>{G.membersTitle}</button>
+                <button className="danger" onClick={() => session.leaveGroup(pubkey)}>
+                  {G.leave}
+                </button>
+              </>
+            ) : (
+              <>
+                <button onClick={() => session.closeChat(pubkey)}>{L.close}</button>
+                <button className="danger" onClick={() => session.block(pubkey)}>
+                  {L.block}
+                </button>
+              </>
+            )}
           </div>
         )}
       </header>
@@ -145,10 +173,16 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       {!wide && <Switcher current={pubkey} openChat={openChat} goTab={goTab} />}
 
       <div className="chat-body">
-        <div className="chat-intro">
-          <p className="desc">{conv.profile.description}</p>
-          <Tags tags={conv.profile.tags} />
-        </div>
+        {group ? (
+          <div className="chat-intro">
+            <p className="muted small">{G.how}</p>
+          </div>
+        ) : (
+          <div className="chat-intro">
+            <p className="desc">{conv.profile.description}</p>
+            <Tags tags={conv.profile.tags} />
+          </div>
+        )}
         {conv.status === 'outgoing' && session.me && (
           <div className="chat-wait">
             <WaitScene
@@ -160,9 +194,20 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             <p className="muted small">{L.waitingAccept}</p>
           </div>
         )}
-        {conv.messages.map((m) => (
-          <Bubble key={m.id} m={m} pubkey={pubkey} onOpen={setViewing} />
-        ))}
+        {conv.messages.map((m, i) => {
+          // Nei gruppi il nome di chi scrive compare sul primo di una serie di messaggi.
+          const prev = conv.messages[i - 1]
+          const showAuthor = !!group && m.from === 'them' && !(prev?.from === 'them' && prev.author === m.author)
+          return (
+            <Bubble
+              key={m.id}
+              m={m}
+              pubkey={pubkey}
+              onOpen={setViewing}
+              author={showAuthor ? { pk: m.author ?? '', nick: memberNick(conv, m.author) } : undefined}
+            />
+          )
+        })}
         {busy && <div className="sys">{busy}</div>}
         <div ref={endRef} />
       </div>
@@ -234,9 +279,11 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
         </form>
       ) : (
         <div className="composer muted center">
-          {conv.status === 'outgoing' ? L.canWriteAfter : L.ended}
+          {group ? G.ended : conv.status === 'outgoing' ? L.canWriteAfter : L.ended}
         </div>
       )}
+
+      {group && membersOpen && <Members gid={pubkey} onClose={() => setMembersOpen(false)} />}
 
       {viewingMsg && (
         <TimedViewer pubkey={pubkey} m={viewingMsg} onClose={() => setViewing(null)} />
@@ -266,9 +313,9 @@ function Switcher({ current, openChat, goTab }: { current: string; openChat: (pk
           key={c.pubkey}
           className={`sw-chip ${c.status === 'incoming' ? 'request' : ''}`}
           onClick={() => (c.status === 'incoming' ? goTab('chats') : openChat(c.pubkey))}
-          title={c.status === 'incoming' ? L.requestHint : msgPreview(lastMessage(c))}
+          title={c.status === 'incoming' ? L.requestHint : convPreview(c, lastMessage(c))}
         >
-          <Badge pubkey={c.pubkey} size={18} />
+          <ConvBadge conv={c} size={18} />
           {c.profile.nick}
           {c.status === 'incoming' ? (
             <span className="unread">!</span>
@@ -288,12 +335,21 @@ const deliveryIcon: Record<Delivery, React.ReactNode> = {
   failed: <IconAlert size={12} strokeWidth={2.2} />,
 }
 
-function Bubble({ m, pubkey, onOpen }: { m: Msg; pubkey: string; onOpen: (id: string) => void }) {
+type Author = { pk: string; nick: string }
+
+function Bubble({ m, pubkey, onOpen, author }: { m: Msg; pubkey: string; onOpen: (id: string) => void; author?: Author }) {
   const L = useI18n().t.chat
   const time = new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   if (m.from === 'system') return <div className="sys">{m.text}</div>
+  const hue = author ? parseInt(author.pk.slice(0, 6), 16) % 360 : 0
   return (
-    <div className={`bubble ${m.from}`}>
+    <div className={`bubble ${m.from} ${author ? 'first' : ''}`}>
+      {author && (
+        <span className="author" style={{ '--author-hue': hue } as React.CSSProperties}>
+          <Badge pubkey={author.pk} size={16} />
+          {author.nick}
+        </span>
+      )}
       {m.kind === 'text' && <span className="text">{m.text}</span>}
       {m.kind === 'loc' && <LocBody m={m} />}
       {m.kind === 'media' && (m.ttl ? <TimedBody m={m} onOpen={() => onOpen(m.id)} /> : <MediaBody m={m} />)}
@@ -477,5 +533,100 @@ function LocBody({ m }: { m: Extract<Msg, { kind: 'loc' }> }) {
         {L.openMap}
       </a>
     </span>
+  )
+}
+
+/** Membri del gruppo: chi gestisce, inviti in attesa, invito di altre persone, uscita. */
+function Members({ gid, onClose }: { gid: string; onClose: () => void }) {
+  const st = useSession()
+  const { t } = useI18n()
+  const G = t.groups
+  const conv = st.convs[gid]
+  const g = conv?.group
+  if (!conv || !g) return null
+  const me = session.me
+  const amAdmin = g.admin === me && conv.status === 'active'
+  const full = g.members.length + g.invited.length >= MAX_GROUP_MEMBERS
+  const candidates = amAdmin && !full ? session.groupCandidates(gid) : []
+
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet group-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={G.membersTitle}>
+        <div className="sheet-title">
+          {conv.profile.nick} · {G.members(g.members.length)}
+        </div>
+        <div className="pick-list">
+          {g.members.map((m) => (
+            <div key={m.pk} className="pick static">
+              <Badge pubkey={m.pk} size={30} />
+              <span className="grow">
+                {m.n}
+                {m.pk === me && <span className="muted small"> · {G.you}</span>}
+                {m.pk === g.admin && <span className="role">{G.admin}</span>}
+              </span>
+              {amAdmin && m.pk !== me && (
+                <button className="link danger" onClick={() => session.removeFromGroup(gid, m.pk)}>
+                  {G.remove}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {g.invited.length > 0 && (
+          <>
+            <div className="field-label">{G.pending}</div>
+            <div className="pick-list">
+              {g.invited.map((m) => (
+                <div key={m.pk} className="pick static dim">
+                  <Badge pubkey={m.pk} size={30} />
+                  <span className="grow">{m.n}</span>
+                  {amAdmin && (
+                    <button className="link" onClick={() => session.removeFromGroup(gid, m.pk)}>
+                      {G.withdraw}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {conv.status === 'active' && (
+          <>
+            <div className="field-label">{G.inviteMore}</div>
+            {!amAdmin ? (
+              <p className="muted small">{G.onlyAdminInvites}</p>
+            ) : full ? (
+              <p className="muted small">{G.full(MAX_GROUP_MEMBERS)}</p>
+            ) : candidates.length === 0 ? (
+              <p className="muted small">{G.noCandidates}</p>
+            ) : (
+              <div className="pick-list">
+                {candidates.map((m) => (
+                  <div key={m.pk} className="pick static">
+                    <Badge pubkey={m.pk} size={30} />
+                    <span className="grow">{m.n}</span>
+                    <button className="chip" onClick={() => void session.inviteToGroup(gid, m.pk)}>
+                      {G.invite}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        <p className="muted small">{G.how}</p>
+        <div className="actions">
+          <button className="ghost danger" onClick={() => (session.leaveGroup(gid), onClose())}>
+            {G.leave}
+          </button>
+          <button className="primary" onClick={onClose}>
+            {t.call.close}
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }

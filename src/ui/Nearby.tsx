@@ -1,8 +1,10 @@
 import { useState } from 'react'
-import { session } from '../lib/session'
+import { session, type Conv } from '../lib/session'
+import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME } from '../lib/config'
+import { IconGroup } from './icons'
 import type { Presence } from '../lib/protocol'
 import { useI18n } from '../i18n'
-import { Badge, Tags, ago, lastMessage, msgPreview, useSession, useTick } from './common'
+import { Badge, ConvBadge, GroupBadge, Tags, ago, convPreview, lastMessage, memberNick, useSession, useTick } from './common'
 
 type ListProps = { openChat: (pk: string) => void; selected: string | null }
 
@@ -54,11 +56,13 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
   )
 }
 
-/** Tab "Chat": richieste in arrivo e conversazioni, la più recente in alto. */
+/** Tab "Chat": richieste e inviti in arrivo, poi conversazioni e gruppi, il più recente in alto. */
 export function ChatsTab({ openChat, selected }: ListProps) {
   const st = useSession()
   const { t } = useI18n()
   const L = t.chats
+  const G = t.groups
+  const [creating, setCreating] = useState(false)
   useTick(5000)
   const convs = Object.values(st.convs).sort((a, b) => b.updatedAt - a.updatedAt)
   const incoming = convs.filter((c) => c.status === 'incoming')
@@ -71,39 +75,46 @@ export function ChatsTab({ openChat, selected }: ListProps) {
           <h2 className="section-title">
             {L.requests} <span className="count">{incoming.length}</span>
           </h2>
-          {incoming.map((c) => (
-            <div key={c.pubkey} className="card person highlight">
-              <div className="row">
-                <Badge pubkey={c.pubkey} />
-                <div className="grow">
-                  <div className="who">{c.profile.nick}</div>
-                  <p className="desc">{c.profile.description}</p>
-                  <Tags tags={c.profile.tags} />
-                  {c.messages[0]?.kind === 'text' && <p className="quote">“{c.messages[0].text}”</p>}
+          {incoming.map((c) =>
+            c.group ? (
+              <GroupInvite key={c.pubkey} conv={c} openChat={openChat} />
+            ) : (
+              <div key={c.pubkey} className="card person highlight">
+                <div className="row">
+                  <Badge pubkey={c.pubkey} />
+                  <div className="grow">
+                    <div className="who">{c.profile.nick}</div>
+                    <p className="desc">{c.profile.description}</p>
+                    <Tags tags={c.profile.tags} />
+                    {c.messages[0]?.kind === 'text' && <p className="quote">“{c.messages[0].text}”</p>}
+                  </div>
+                </div>
+                <div className="actions">
+                  <button className="ghost" onClick={() => session.decline(c.pubkey)}>
+                    {L.decline}
+                  </button>
+                  <button
+                    className="primary"
+                    onClick={async () => {
+                      await session.accept(c.pubkey)
+                      openChat(c.pubkey)
+                    }}
+                  >
+                    {L.accept}
+                  </button>
                 </div>
               </div>
-              <div className="actions">
-                <button className="ghost" onClick={() => session.decline(c.pubkey)}>
-                  {L.decline}
-                </button>
-                <button
-                  className="primary"
-                  onClick={async () => {
-                    await session.accept(c.pubkey)
-                    openChat(c.pubkey)
-                  }}
-                >
-                  {L.accept}
-                </button>
-              </div>
-            </div>
-          ))}
+            ),
+          )}
         </section>
       )}
 
       <section>
         <h2 className="section-title">
           {L.chats} <span className="count">{L.active(others.filter((c) => c.status === 'active').length)}</span>
+          <button className="chip push new-group" onClick={() => setCreating(true)}>
+            <IconGroup size={16} /> {G.newGroup}
+          </button>
         </h2>
         {others.length === 0 ? (
           <div className="empty">
@@ -114,6 +125,11 @@ export function ChatsTab({ openChat, selected }: ListProps) {
           others.map((c) => {
             const last = lastMessage(c)
             const showLast = c.status === 'active' && last && last.from !== 'system'
+            const status = c.group
+              ? c.status === 'active'
+                ? `${G.status.active} · ${G.members(c.group.members.length)}`
+                : G.status[c.status]
+              : L.status[c.status]
             return (
               <button
                 key={c.pubkey}
@@ -121,15 +137,15 @@ export function ChatsTab({ openChat, selected }: ListProps) {
                 onClick={() => openChat(c.pubkey)}
               >
                 <div className="row">
-                  <Badge pubkey={c.pubkey} />
+                  <ConvBadge conv={c} />
                   <div className="grow">
                     <div className="who">
-                      {c.profile.nick}
+                      <span className="name">{c.profile.nick}</span>
                       {c.unread > 0 && <span className="unread">{c.unread}</span>}
                       <span className="muted small push">{ago(c.updatedAt)}</span>
                     </div>
                     <div className={`small preview ${c.unread ? '' : 'muted'}`}>
-                      {showLast ? `${last.from === 'me' ? t.common.you : ''}${msgPreview(last)}` : L.status[c.status]}
+                      {showLast ? convPreview(c, last) : status}
                     </div>
                   </div>
                 </div>
@@ -138,6 +154,116 @@ export function ChatsTab({ openChat, selected }: ListProps) {
           })
         )}
       </section>
+
+      {creating && (
+        <NewGroup
+          onClose={() => setCreating(false)}
+          onCreated={(gid) => {
+            setCreating(false)
+            openChat(gid)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+/** Invito a un gruppo: chi invita, chi c'è già dentro, il messaggio. */
+function GroupInvite({ conv, openChat }: { conv: Conv; openChat: (pk: string) => void }) {
+  const { t } = useI18n()
+  const G = t.groups
+  const g = conv.group!
+  const by = memberNick(conv, g.invitedBy)
+  const first = conv.messages[0]
+  return (
+    <div className="card person highlight">
+      <div className="row">
+        <GroupBadge conv={conv} />
+        <div className="grow">
+          <div className="who">{conv.profile.nick}</div>
+          <p className="desc">{G.invitesYou(by)}</p>
+          <p className="muted small">{G.inside(g.members.map((m) => m.n).join(', '))}</p>
+          {first?.kind === 'text' && first.from === 'them' && <p className="quote">“{first.text}”</p>}
+        </div>
+      </div>
+      <div className="actions">
+        <button className="ghost" onClick={() => session.declineGroup(conv.pubkey)}>
+          {t.chats.decline}
+        </button>
+        <button
+          className="primary"
+          onClick={async () => {
+            await session.acceptGroup(conv.pubkey)
+            openChat(conv.pubkey)
+          }}
+        >
+          {G.join}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** Creazione di un gruppo: nome, persone da invitare (in zona o in chat), messaggio. */
+function NewGroup({ onClose, onCreated }: { onClose: () => void; onCreated: (gid: string) => void }) {
+  useSession()
+  const { t } = useI18n()
+  const G = t.groups
+  const [name, setName] = useState('')
+  const [text, setText] = useState('')
+  const [picked, setPicked] = useState<string[]>([])
+  const candidates = session.groupCandidates()
+  const max = MAX_GROUP_MEMBERS - 1
+  const toggle = (pk: string) =>
+    setPicked((p) => (p.includes(pk) ? p.filter((x) => x !== pk) : p.length < max ? [...p, pk] : p))
+  const ok = name.trim().length > 0 && picked.length > 0
+
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet group-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={G.newGroup}>
+        <div className="sheet-title">{G.newGroup}</div>
+        <label className="field">
+          <span>{G.name}</span>
+          <input autoFocus value={name} maxLength={MAX_GROUP_NAME} placeholder={G.namePh} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <div className="field-label">{G.pick(max)}</div>
+        {candidates.length === 0 ? (
+          <p className="muted small">{G.noCandidates}</p>
+        ) : (
+          <div className="pick-list">
+            {candidates.map((m) => (
+              <button
+                key={m.pk}
+                type="button"
+                className={`pick ${picked.includes(m.pk) ? 'on' : ''}`}
+                aria-pressed={picked.includes(m.pk)}
+                onClick={() => toggle(m.pk)}
+              >
+                <Badge pubkey={m.pk} size={30} />
+                <span className="grow">{m.n}</span>
+                <span className="pick-check" aria-hidden />
+              </button>
+            ))}
+          </div>
+        )}
+        <input value={text} maxLength={300} placeholder={G.firstMsgPh} onChange={(e) => setText(e.target.value)} />
+        <p className="muted small">{G.how}</p>
+        <div className="actions">
+          <button className="ghost" onClick={onClose}>
+            {t.common.cancel}
+          </button>
+          <button
+            className="primary"
+            disabled={!ok}
+            onClick={() => {
+              const gid = session.createGroup(name, picked, text)
+              if (gid) onCreated(gid)
+            }}
+          >
+            {G.create}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

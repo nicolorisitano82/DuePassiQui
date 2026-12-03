@@ -7,7 +7,7 @@ import { AdBanner, BottomDock } from './ui/site'
 import { CallScreen } from './ui/CallScreen'
 import { IconChat, IconNearby, IconPerson, Logo } from './ui/icons'
 import { Setup } from './ui/Setup'
-import { Badge, lastMessage, msgPreview, pendingElsewhere, useSession, useWide } from './ui/common'
+import { Badge, ConvBadge, convPreview, lastMessage, memberNick, pendingElsewhere, useSession, useWide } from './ui/common'
 import { tr, useI18n } from './i18n'
 
 type Toast = { id: number; pubkey: string; nick: string; text: string }
@@ -179,7 +179,11 @@ function useChatAlerts(convs: Record<string, Conv>, open: string | null) {
       const isNewRequest = c.status === 'incoming' && before?.status !== 'incoming'
       const hasNewMsg = c.unread > (before?.unread ?? 0)
       if (c.pubkey !== open && (isNewRequest || hasNewMsg)) {
-        const text = isNewRequest ? tr().app.wantsToTalk : msgPreview(lastMessage(c))
+        const text = isNewRequest
+          ? c.group
+            ? tr().groups.invitesYou(memberNick(c, c.group.invitedBy))
+            : tr().app.wantsToTalk
+          : convPreview(c, lastMessage(c))
         fresh.push({ id: ++seq.current, pubkey: c.pubkey, nick: c.profile.nick, text })
       }
     }
@@ -206,12 +210,13 @@ function useChatAlerts(convs: Record<string, Conv>, open: string | null) {
 }
 
 function Toasts({ toasts, onOpen }: { toasts: Toast[]; onOpen: (pk: string) => void }) {
+  const st = useSession()
   if (!toasts.length) return null
   return (
     <div className="toasts" role="status" aria-live="polite">
       {toasts.map((t) => (
         <button key={t.id} className="toast" onClick={() => onOpen(t.pubkey)}>
-          <Badge pubkey={t.pubkey} size={34} />
+          {st.convs[t.pubkey] ? <ConvBadge conv={st.convs[t.pubkey]} size={34} /> : <Badge pubkey={t.pubkey} size={34} />}
           <span className="grow">
             <b>{t.nick}</b>
             <span className="toast-text">{t.text}</span>

@@ -261,6 +261,9 @@ section > .card + .card { margin-top: 12px; }
 .who { font-weight: 600; font-size: 17px; letter-spacing: -0.015em; display: flex; align-items: center; gap: 8px; }
 .who .muted.small { font-weight: 400; }
 .who .push { margin-left: auto; font-size: 13px; }
+.who .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who .push { flex-shrink: 0; white-space: nowrap; }
+.person .row > .grow { min-width: 0; }
 .desc { margin-top: 3px; font-size: 15px; line-height: 1.42; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .quote { margin-top: 10px; padding-left: 12px; border-left: 2px solid var(--accent-soft); color: var(--text); font-size: 15px; overflow-wrap: anywhere; }
 .preview { margin-top: 3px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -328,6 +331,9 @@ section > .card + .card { margin-top: 12px; }
 }
 .chat-head .who { font-size: 16px; }
 .chat-head .sub { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-3); }
+.chat-head > .grow { min-width: 0; }
+.chat-head .who, .chat-head .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-head .sub svg { flex-shrink: 0; }
 .icon.back { position: relative; color: var(--accent); }
 .unread.dot { position: absolute; top: 0; right: -2px; min-width: 18px; height: 18px; font-size: 11px; box-shadow: 0 0 0 2px var(--surface); }
 .menu {
@@ -565,3 +571,50 @@ section > .card + .card { margin-top: 12px; }
 .call-scene { height: min(46dvh, 360px); margin: -24px 0 8px; }
 .chat-wait { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 4px 0 12px; }
 .chat-wait .wait-scene { height: 170px; max-width: 420px; }
+
+/* ---------- Gruppi ---------- */
+.group-badge { position: relative; flex-shrink: 0; }
+.group-badge > span { position: absolute; display: block; }
+.group-badge > span .badge { box-shadow: 0 0 0 1.5px var(--surface); }
+
+.section-title .new-group { flex: 0 0 auto; padding: 6px 11px; background: var(--surface-2); color: var(--accent); font-weight: 600; }
+
+.sheet-backdrop {
+  position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; justify-content: flex-end;
+  background: rgba(0, 0, 0, 0.28); animation: fade 0.2s var(--ease);
+}
+@keyframes fade { from { opacity: 0; } }
+.group-sheet {
+  max-height: min(86dvh, 720px); overflow-y: auto; padding-bottom: max(14px, env(safe-area-inset-bottom));
+  width: 100%; max-width: 560px; margin: 0 auto;
+}
+.group-sheet .field { margin-top: 0; }
+.group-sheet .actions { display: flex; gap: 10px; justify-content: flex-end; }
+.field-label { font-size: 13px; font-weight: 600; color: var(--text-2); letter-spacing: 0.01em; padding: 4px 2px 0; }
+.pick-list { display: flex; flex-direction: column; border-radius: var(--r-md); background: var(--surface); box-shadow: 0 0 0 0.5px var(--hair); overflow: hidden; }
+.pick {
+  display: flex; align-items: center; gap: 12px; padding: 9px 12px; min-height: 50px; text-align: left; font-size: 16px; width: 100%;
+}
+.pick + .pick { border-top: 0.5px solid var(--hair); }
+.pick.dim { opacity: 0.6; }
+.pick .chip { flex: 0 0 auto; padding: 6px 12px; background: var(--surface-2); color: var(--accent); font-weight: 600; }
+.pick-check {
+  width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0; box-shadow: inset 0 0 0 1.5px var(--hair-strong);
+  transition: background 0.15s var(--ease), box-shadow 0.15s;
+}
+.pick.on .pick-check {
+  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12.5 10 16.5 18 8'/%3E%3C/svg%3E") center / 15px no-repeat;
+  box-shadow: none;
+}
+.role {
+  margin-left: 8px; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 6px;
+  background: var(--accent-soft); color: var(--accent); vertical-align: 1px;
+}
+.link.danger, .ghost.danger { color: var(--danger); }
+
+.bubble .author {
+  display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; margin-bottom: 3px;
+  color: hsl(var(--author-hue) 55% 42%);
+}
+@media (prefers-color-scheme: dark) { .bubble .author { color: hsl(var(--author-hue) 70% 70%); } }
+.bubble .author .badge { flex-shrink: 0; }

@@ -60,6 +60,14 @@ export const MAX_PHOTO_B64 = 22_000
 /** Richieste in attesa accettate contemporaneamente (anti-flood). */
 export const MAX_PENDING_REQUESTS = 10
 
+/**
+ * Gruppi: ogni messaggio viene cifrato e consegnato a ciascun membro (niente server di gruppo),
+ * quindi il costo cresce con i membri. 8 tiene leggero l'invio dal telefono e lascia possibili,
+ * in futuro, le chiamate di gruppo dirette (ognuno collegato a ognuno).
+ */
+export const MAX_GROUP_MEMBERS = 8
+export const MAX_GROUP_NAME = 40
+
 /** Durata predefinita della posizione condivisa. */
 export const LOCATION_SHARE_TTL_MS = 30 * 60_000
 
