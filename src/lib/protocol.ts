@@ -229,6 +229,18 @@ export type GroupPayload =
   | { t: 'gc-offer'; gid: string; cid: string; sdp: string; stun: boolean } // offerta (da chi ha la chiave minore)
   | { t: 'gc-ans'; gid: string; cid: string; sdp: string } // risposta
   | { t: 'gc-cam'; gid: string; cid: string; on: boolean } // fotocamera accesa / spenta
+  // Silent disco: chi fa da DJ manda la musica a ognuno, direttamente (WebRTC, solo ricezione).
+  | { t: 'gd-on'; gid: string; sid: string; title: string } // c'è una silent disco (titolo del brano)
+  | { t: 'gd-off'; gid: string; sid: string } // finita
+  | { t: 'gd-join'; gid: string; sid: string } // voglio ascoltare
+  | { t: 'gd-leave'; gid: string; sid: string } // smetto di ascoltare
+  | { t: 'gd-offer'; gid: string; sid: string; sdp: string } // DJ → ascoltatore
+  | { t: 'gd-ans'; gid: string; sid: string; sdp: string } // ascoltatore → DJ
+  // Onda di luce: colori sincronizzati sugli schermi di tutto il gruppo, dall'istante `at`.
+  | { t: 'g-lw'; gid: string; at: number; dur: number; mode: LightMode; pal: number; seed: string }
+
+export type LightMode = 'pulse' | 'wave' | 'sparkle'
+const LIGHT_MODES: LightMode[] = ['pulse', 'wave', 'sparkle']
 
 export type CallEndReason = 'hangup' | 'decline' | 'busy' | 'failed' | 'timeout'
 const CALL_END: CallEndReason[] = ['hangup', 'decline', 'busy', 'failed', 'timeout']
@@ -424,6 +436,20 @@ export function decodePayload(content: string): Payload | null {
     case 'gc-cam':
       if (!isHex64(c.gid) || !isMid(c.cid) || typeof c.on !== 'boolean') return null
       return { t: 'gc-cam', gid: c.gid, cid: c.cid, on: c.on }
+    case 'gd-on':
+      if (!isHex64(c.gid) || !isMid(c.sid) || typeof c.title !== 'string') return null
+      return { t: 'gd-on', gid: c.gid, sid: c.sid, title: c.title.replace(/[\p{C}]/gu, '').trim().slice(0, 80) }
+    case 'gd-off':
+    case 'gd-join':
+    case 'gd-leave':
+      return isHex64(c.gid) && isMid(c.sid) ? { t: c.t, gid: c.gid, sid: c.sid } : null
+    case 'gd-offer':
+    case 'gd-ans':
+      if (!isHex64(c.gid) || !isMid(c.sid) || !isSdp(c.sdp)) return null
+      return { t: c.t, gid: c.gid, sid: c.sid, sdp: c.sdp }
+    case 'g-lw':
+      if (!isHex64(c.gid) || !isNum(c.at) || !isNum(c.dur) || !LIGHT_MODES.includes(c.mode as LightMode) || !isMid(c.seed)) return null
+      return { t: 'g-lw', gid: c.gid, at: c.at, dur: Math.min(180, Math.max(10, Math.round(c.dur))), mode: c.mode as LightMode, pal: isNum(c.pal) ? Math.abs(Math.round(c.pal)) % 4 : 0, seed: c.seed }
     case 'g-c': {
       if (!isHex64(c.gid) || !c.c || typeof c.c !== 'object') return null
       // Il contenuto ha le stesse regole dei messaggi privati.

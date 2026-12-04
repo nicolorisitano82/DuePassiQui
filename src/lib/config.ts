@@ -86,7 +86,22 @@ export const PROBE_TIMEOUT_MS = 6_000
  * gift wrap (kind 1059) senza autenticazione. Devono essere uguali per tutti i client:
  * cambiarle equivale a cambiare protocollo.
  */
-export const PRESENCE_POOL = [
+/**
+ * Solo in sviluppo: con `localStorage['duepassiqui.devRelay'] = 'ws://localhost:7777'` tutto passa
+ * da un relay locale, così le prove non pubblicano niente sui relay pubblici (dove lo vedrebbero
+ * persone vere). Nel sito compilato questa riga non esiste.
+ */
+const DEV_RELAY: string | null = import.meta.env.DEV
+  ? (() => {
+      try {
+        return localStorage.getItem('duepassiqui.devRelay')
+      } catch {
+        return null
+      }
+    })()
+  : null
+
+export const PRESENCE_POOL = DEV_RELAY ? [DEV_RELAY] : [
   'wss://nos.lol',
   'wss://nostr.mom',
   'wss://offchain.pub',
@@ -95,7 +110,7 @@ export const PRESENCE_POOL = [
   'wss://relay.chorus.community',
 ]
 
-export const INBOX_POOL = [
+export const INBOX_POOL = DEV_RELAY ? [DEV_RELAY] : [
   'wss://nostr.bitcoiner.social',
   'wss://nostr.data.haus',
   'wss://nostr.sathoarder.com',

@@ -1,3 +1,4 @@
+import { DiscoAudio, LightOverlay } from './ui/Party'
 import { termsAccepted } from './lib/terms'
 import { SafeOverlay } from './ui/Safe'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -106,6 +107,8 @@ export default function App() {
       <CallScreen />
       <GroupCallScreen />
       <SafeOverlay openChat={setChat} />
+      <DiscoAudio />
+      <LightOverlay />
     </>
   )
 

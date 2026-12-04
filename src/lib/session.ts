@@ -70,6 +70,7 @@ import {
   type ContentPayload,
   type Reaction,
   type GroupMember,
+  type LightMode,
   type GroupPayload,
   type Radius,
   type ViewTimer,
@@ -80,6 +81,9 @@ import {
 import { probeRelays, rankRelays } from './relays'
 import { Calls } from './calls'
 import { GroupCalls } from './groupCalls'
+import { SilentDisco } from './disco'
+import { lightwave } from './lightwave'
+import { addStar } from './stars'
 import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from './store'
 import { tr } from '../i18n'
 import { blockedForever, longIdentity, longKey, rememberBlock, rememberMet, saveTicket, trust } from './identity'
@@ -394,7 +398,7 @@ const strList = (x: unknown) => (Array.isArray(x) ? x.filter((v): v is string =>
 /** Buste NIP-17 aperte al secondo, al massimo (vedi onWrap). */
 const WRAP_BUDGET = 40
 const WRAP_QUEUE_MAX = 2_000
-const isGroupPayload = (p: Payload): p is GroupPayload => p.t.startsWith('g-') || p.t.startsWith('gc-')
+const isGroupPayload = (p: Payload): p is GroupPayload => p.t.startsWith('g-') || p.t.startsWith('gc-') || p.t.startsWith('gd-')
 
 type Outgoing = {
   pubkey: string
@@ -484,6 +488,35 @@ class Session {
   )
 
   /** Chiamate di gruppo (solo audio): ogni coppia di partecipanti collegata direttamente. */
+  /** Silent disco nei gruppi (vedi disco.ts). */
+  readonly disco = new SilentDisco({
+    send: (to, p) => this.send(to, p),
+    me: () => this.pk,
+    members: (gid) => {
+      const c = this.state.convs[gid]
+      return c?.group && c.status === 'active' ? this.otherMembers(c) : []
+    },
+    stunList: () => this.stunServers,
+  })
+
+  /** Onda di luce: la lancio io per tutto il gruppo (parte tra 5 secondi). */
+  startLightWave(gid: string, mode: LightMode, pal: number, dur: number) {
+    const c = this.state.convs[gid]
+    if (!c?.group || c.status !== 'active') return
+    const at = Date.now() + 5_000
+    const seed = randomHex(8)
+    const p: Payload = { t: 'g-lw', gid, at, dur, mode, pal, seed }
+    this.toMembers(c, p)
+    this.showLight(gid, at, dur, mode, pal, seed)
+  }
+
+  private showLight(gid: string, at: number, dur: number, mode: LightMode, pal: number, seed: string) {
+    const g = this.state.convs[gid]?.group
+    if (!g || !this.pk) return
+    const idx = Math.max(0, g.members.findIndex((m) => m.pk === this.pk))
+    lightwave.start({ gid, at, dur, mode, pal, seed, idx, n: g.members.length })
+  }
+
   readonly groupCalls = new GroupCalls({
     send: (to, p) => this.send(to, p),
     me: () => this.pk,
@@ -1968,6 +2001,9 @@ class Session {
     if (this.state.convs[key]?.verified) return
     this.updateConv(key, { verified: true })
     this.sys(key, tr().verify.done)
+    // Una stella in più nella tua costellazione (solo su questo dispositivo).
+    const c = this.state.convs[key]
+    if (c) addStar({ pk: key, nick: c.profile.nick, at: Date.now(), kind: 'met' })
     // Attestato pubblico di incontro: vale anche nelle sessioni future, se l'altra persona ha
     // un'identità con reputazione.
     rememberMet(key)
@@ -3352,6 +3388,7 @@ class Session {
     if (!c?.group) return
     this.cancelOutbox(gid)
     this.groupCalls.endGroup(gid)
+    this.disco.endGroup(gid)
     if (c.status === 'active') this.toMembers(c, { t: 'g-leave', gid })
     if (c.status === 'incoming') void this.send(c.group.admin, { t: 'g-dec', gid })
     const convs = { ...this.state.convs }
@@ -3483,6 +3520,7 @@ class Session {
         if (!inside && c.status === 'active') {
           this.cancelOutbox(p.gid)
           this.groupCalls.endGroup(p.gid)
+          this.disco.endGroup(p.gid)
           this.updateConv(p.gid, { status: 'closed', group: { ...g, v: p.v, members: p.members, admin: p.admin } })
           this.sys(p.gid, T.youWereRemoved)
           return
@@ -3537,6 +3575,21 @@ class Session {
       case 'gc-cam':
         if (!g || c.status !== 'active' || !isMember || from === this.pk) return
         this.groupCalls.onPayload(p.gid, from, p)
+        return
+      case 'gd-on':
+      case 'gd-off':
+      case 'gd-join':
+      case 'gd-leave':
+      case 'gd-offer':
+      case 'gd-ans':
+        if (!g || c.status !== 'active' || !isMember || from === this.pk) return
+        this.disco.onPayload(p.gid, from, p)
+        return
+      case 'g-lw':
+        // Solo spettacoli che partono a breve (non vecchi messaggi ripetuti dai relay).
+        if (!g || c.status !== 'active' || !isMember || from === this.pk) return
+        if (p.at < Date.now() - p.dur * 1000 || p.at > Date.now() + 60_000) return
+        this.showLight(p.gid, p.at, p.dur, p.mode, p.pal, p.seed)
         return
       case 'g-c': {
         if (!g || c.status !== 'active' || !isMember || from === this.pk) return

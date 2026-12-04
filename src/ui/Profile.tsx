@@ -9,6 +9,7 @@ import { setNotifications, setNotifyText, useNotify } from '../lib/notify'
 import { setDevicePref } from '../lib/media'
 import { DevicePicker } from './Devices'
 import { TrustSettings } from './Trust'
+import { ConstellationCard } from './Constellation'
 
 const host = (u: string) => u.replace('wss://', '')
 
@@ -75,6 +76,8 @@ export function ProfileTab() {
       </section>
 
       <NotifySettings />
+
+      <ConstellationCard />
 
       <TrustSettings />
 
