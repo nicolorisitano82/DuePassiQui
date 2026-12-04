@@ -34,6 +34,7 @@ DuePassiQui ("two steps from here") is a Progressive Web App for meeting people 
   - "New" badges and filters;
   - local block memory;
   - nearby reports (NIP-56).
+- **Growth tools**: personal invite QR, events with a printable QR poster, "I'll be there" plans.
 - **Local notifications**, installable PWA, Italian and English UI.
 
 ## Getting started
@@ -68,6 +69,9 @@ Site options live in [`public/config.json`](public/config.json): ad banner, Iube
 | Groups | No group server and no shared key: every message is a NIP-17 envelope sent to each member, with per-member acks. The creator keeps a versioned member list (`g-mem`). If they leave, the first remaining member in join order takes over, computed the same way by everyone. |
 | Group calls | Full mesh: one direct connection per pair; the lower key makes the offer. Presence is announced with `gc-in`. Each pair can retry with STUN separately. Video uses transceivers negotiated up front, so the camera toggles via `replaceTrack` without renegotiating. Design notes: [`docs/CHIAMATE-DI-GRUPPO.md`](docs/CHIAMATE-DI-GRUPPO.md) (Italian). |
 | Zone board & open groups | Public events (kind `7720`) with 16-bit PoW, zone `g` tags and NIP-40 expiration. They are shown only within mutual range, and authors can delete their own posts with NIP-09. |
+| Personal invite | QR or link `./#invite=<key>.<code>.<nickname>`: opening it sends a request with the code (`inv`) and the chat opens immediately, even out of range. Valid while the key exists. |
+| I'll be there | Public zone announcement (board event, type `plan`): activity, time (today or tomorrow) and optional place; expires two hours after, at most 3 a day. Nearby people see slots grouped by activity and half-hour with a head count, can join the slot or message the author even if they are not around now. |
+| Events with QR | A group open with an end time (2–24 h) and a link `./#event=<group>.<admin>.<name>` shown as a QR, shareable or printable as a poster. Scanning it joins without being nearby (`g-join` to the organiser, up to 50 people; group calls stay up to 8). |
 | Reports | NIP-56 (kind `1984`) events with zone tags, 16-bit PoW and 24 h expiry. Each client counts distinct reporters itself; from 2 upward a warning is shown. Nobody is hidden. |
 | Traces in places | Messages (up to 280 chars, 1/3/7 days) left at an exact spot: a geohash-8 cell (~38 × 19 m). The event (kind `7721`, 16-bit PoW, NIP-40 expiry) carries no position: only an `x` tag = hash of the cell, and the text AES-GCM-encrypted with a key derived from the cell ([`spots.ts`](src/lib/spots.ts)). Readable from your own cell and the 8 around it (~100 m). Traces can hold text, a photo or both: the photo is resized (no EXIF or GPS), encrypted with a random key and uploaded to Blossom, and its key travels inside the trace, encrypted with the place key; it stays on the server for as long as the server keeps it. Found traces are kept in a collection on the device. Not truly secret: someone who knows the scheme can try every cell in an area. |
 | Beacon | Full-screen symbol plus two fixed colours for the pair, and a background that changes colour once per second (below the photosensitive-epilepsy risk threshold), identical on both phones. Everything derives from the NIP-44 conversation key, which both sides compute on their own; only an on/off `faro` notice travels over the network. Screen kept awake with the Wake Lock API. |
@@ -80,6 +84,7 @@ Site options live in [`public/config.json`](public/config.json): ad banner, Iube
 | Notifications | Local only, with no push server. They work only while the system keeps the app alive. |
 | Ads & consent | Altervista banner inside a sandboxed iframe with no `allow-same-origin`, so it cannot reach the app's storage or DOM. Iubenda consent; ads load only after a choice. |
 | SEO | Static crawlable content in `index.html` that the app replaces on start, plus schema.org data, it/en guide pages, `robots.txt` and `sitemap.xml`. |
+| City & university pages | [`scripts/cities.mjs`](scripts/cities.mjs) generates `public/citta/` (15 Italian cities) and `public/universita/` (20 universities, with a non-affiliation note), indexes, structured data and the sitemap on every release. One freely licensed Wikimedia Commons photo per city, fetched and resized by `scripts/city-photos.mjs`, credited in the caption. |
 
 Code map:
 - [`src/lib/session.ts`](src/lib/session.ts): core logic.

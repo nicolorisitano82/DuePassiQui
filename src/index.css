@@ -1149,3 +1149,38 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 .guard-notes { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 8px; }
 .guard-btn { min-height: 40px; padding: 0 18px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .guard-foot { max-width: 460px; text-align: center; margin-top: 18px; }
+
+/* Invito, eventi, Ci sarò */
+.action-icon.invite { background: linear-gradient(145deg, #30d158, #00c7be); }
+.action-icon.event { background: linear-gradient(145deg, #ff6b4f, #ff2d55); }
+.qr-box { display: grid; place-items: center; padding: 14px; border-radius: 20px; background: #fff; box-shadow: inset 0 0 0 0.5px var(--hair-strong); align-self: center; }
+.qr-box svg { display: block; width: min(232px, 62vw); height: auto; }
+.share-row { justify-content: center; margin-top: 4px; }
+.print-btn { align-self: center; }
+.poster { display: none; }
+.plan { padding: 14px 16px 12px; }
+.plan-head { display: flex; align-items: center; gap: 12px; }
+.plan-time { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--accent); min-width: 64px; }
+.plan-count { flex: 0 0 auto; font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.plan-who { margin: 6px 0 0 76px; }
+.plan .actions { margin-top: 8px; }
+.plan-compose { display: flex; flex-direction: column; gap: 10px; }
+.plan-compose .field { margin-top: 0; }
+.plan-when { display: flex; gap: 8px; align-items: center; }
+.plan-when .timer-row { flex: 1; }
+.plan-when input[type='time'] { width: auto; flex: 0 0 auto; padding: 8px 12px; }
+
+/* Locandina dell'evento: in stampa si vede solo lei */
+@media print {
+  body * { visibility: hidden !important; }
+  .poster, .poster * { visibility: visible !important; }
+  .poster {
+    display: flex !important; position: fixed; inset: 0; flex-direction: column; align-items: center; justify-content: center;
+    gap: 18px; background: #fff; color: #111; text-align: center; padding: 40px;
+  }
+  .poster h1 { font-size: 40px; margin: 0; }
+  .poster p { font-size: 20px; max-width: 520px; }
+  .poster svg { width: 420px; height: 420px; }
+  .poster b { font-size: 22px; }
+}
+.actions.share-row { justify-content: center; }

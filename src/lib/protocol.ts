@@ -18,7 +18,7 @@ import {
   INBOX_POOL,
   DEFAULT_RADIUS_KM,
   GEOHASH_PRECISION,
-  MAX_GROUP_MEMBERS,
+  MAX_EVENT_MEMBERS,
   MAX_GROUP_NAME,
   RADIUS_OPTIONS,
   VIEW_TIMERS,
@@ -46,7 +46,7 @@ export type Presence = Profile & {
 export const AVAILABILITY = ['coffee', 'drink', 'food', 'walk', 'sport', 'chat'] as const
 export type AvailabilityKind = (typeof AVAILABILITY)[number]
 export type Availability = { k: AvailabilityKind; until: number }
-const isAvKind = (x: unknown): x is AvailabilityKind => (AVAILABILITY as readonly unknown[]).includes(x)
+export const isAvKind = (x: unknown): x is AvailabilityKind => (AVAILABILITY as readonly unknown[]).includes(x)
 /** Durata massima accettata: 4 ore (più un margine per gli orologi sfasati). */
 const AV_MAX_MS = 4 * 3600_000 + 10 * 60_000
 
@@ -158,7 +158,7 @@ const isTimer = (x: unknown): x is ViewTimer => (VIEW_TIMERS as readonly unknown
  * e per scartare i doppioni quando un messaggio viene reinviato.
  */
 export type Payload =
-  | { t: 'req'; n: string; d: string; tags: string[]; text: string; ib: string[] } // richiesta di dialogo (ib: dove ricevo)
+  | { t: 'req'; n: string; d: string; tags: string[]; text: string; ib: string[]; inv?: string } // richiesta di dialogo (ib: dove ricevo; inv: codice del mio invito personale)
   | { t: 'acc' } // accettata
   | { t: 'dec' } // rifiutata
   | { t: 'bye' } // chat chiusa
@@ -215,7 +215,7 @@ export type GroupPayload =
   | { t: 'g-inv'; gid: string; name: string; v: number; admin: string; members: GroupMember[]; text: string } // invito (admin → invitato)
   | { t: 'g-join'; gid: string; n: string; ib: string[] } // invito accettato (invitato → admin)
   | { t: 'g-dec'; gid: string } // invito rifiutato
-  | { t: 'g-mem'; gid: string; name: string; v: number; admin: string; members: GroupMember[] } // elenco membri (admin → tutti)
+  | { t: 'g-mem'; gid: string; name: string; v: number; admin: string; members: GroupMember[]; ev?: number } // elenco membri (admin → tutti); ev: evento, fine (ms)
   | { t: 'g-leave'; gid: string } // esco dal gruppo (→ tutti)
   | { t: 'g-c'; gid: string; c: ContentPayload } // contenuto (→ tutti)
   | { t: 'g-ack'; gid: string; mid: string } // contenuto ricevuto (→ autore)
@@ -266,7 +266,7 @@ export function cleanGroupName(n: string): string {
 }
 
 function parseMembers(x: unknown): GroupMember[] | null {
-  if (!Array.isArray(x) || x.length < 1 || x.length > MAX_GROUP_MEMBERS) return null
+  if (!Array.isArray(x) || x.length < 1 || x.length > MAX_EVENT_MEMBERS) return null
   const out: GroupMember[] = []
   for (const m of x) {
     if (!m || !isHex64(m.pk) || typeof m.n !== 'string' || !isValidNick(m.n)) return null
@@ -298,7 +298,8 @@ export function decodePayload(content: string): Payload | null {
       if (typeof c.n !== 'string' || typeof c.d !== 'string' || typeof c.text !== 'string') return null
       const prof = cleanProfile({ nick: c.n, description: c.d, tags: strList(c.tags) })
       if (!isValidNick(prof.nick)) return null
-      return { t: 'req', n: prof.nick, d: prof.description, tags: prof.tags, text: c.text.slice(0, MAX_MESSAGE), ib: cleanInbox(c.ib) }
+      const inv = typeof c.inv === 'string' && /^[0-9a-f]{16}$/.test(c.inv) ? { inv: c.inv } : {}
+      return { t: 'req', n: prof.nick, d: prof.description, tags: prof.tags, text: c.text.slice(0, MAX_MESSAGE), ib: cleanInbox(c.ib), ...inv }
     }
     case 'acc':
     case 'dec':
@@ -397,7 +398,7 @@ export function decodePayload(content: string): Payload | null {
       const members = parseMembers(c.members)
       if (!members || !members.some((m) => m.pk === c.admin)) return null
       const base = { gid: c.gid, name: cleanGroupName(c.name), v: c.v, admin: c.admin, members }
-      if (c.t === 'g-mem') return { t: 'g-mem', ...base }
+      if (c.t === 'g-mem') return { t: 'g-mem', ...base, ...(isNum(c.ev) && c.ev > 0 ? { ev: c.ev } : {}) }
       return { t: 'g-inv', ...base, text: typeof c.text === 'string' ? c.text.slice(0, MAX_MESSAGE) : '' }
     }
     case 'g-join':

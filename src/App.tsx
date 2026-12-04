@@ -57,6 +57,18 @@ export default function App() {
     setPendingOpen(null)
   }, [pendingOpen, st.convs])
 
+  // Link d'invito o d'evento (#invite=… / #event=…): si usa appena la sessione è pronta.
+  useEffect(() => {
+    if (session.openLink(location.hash)) history.replaceState(null, '', location.pathname + location.search)
+  }, [])
+  // Chat aperta da un link: la mostro.
+  useEffect(() => {
+    if (!st.openRequest || !st.convs[st.openRequest]) return
+    setTab('chats')
+    setChat(st.openRequest)
+    session.clearOpenRequest()
+  }, [st.openRequest, st.convs])
+
   // Browser riaperto con una sessione salvata: si riprende da soli, chat comprese.
   useEffect(() => {
     // Ripresa automatica solo se la maggiore età è già confermata su questo dispositivo.

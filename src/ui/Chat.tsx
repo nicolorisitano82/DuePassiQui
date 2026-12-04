@@ -11,6 +11,7 @@ import { VoiceBody, VoiceButton } from './Voice'
 import { NearBar, VerifySheet } from './Near'
 import { BeaconBanner, BeaconScreen, RouletteBar } from './Fun'
 import { SafeGuardBanner, SafeSheet } from './Safe'
+import { EventQrSheet } from './Growth'
 import { useGroupCall } from './GroupCallScreen'
 import { WaitScene } from '../three/WaitScene'
 import { useSite } from './site'
@@ -48,6 +49,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const [verifying, setVerifying] = useState(false)
   const [beacon, setBeacon] = useState(false)
   const [safeOpen, setSafeOpen] = useState(false)
+  const [eventQr, setEventQr] = useState(false)
   const { config } = useSite()
   const gcall = useGroupCall()
   useSyncExternalStore(session.groupCalls.subscribe, session.groupCalls.getRev)
@@ -156,7 +158,9 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             {active && <IconLock size={12} strokeWidth={2.2} />}
             {group
               ? active
-                ? `${G.members(group.members.length)} · ${L.encrypted}`
+                ? group.event
+                  ? `${Date.now() < group.event ? t.event.ends(new Date(group.event).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) : t.event.ended} · ${G.members(group.members.length)}`
+                  : `${G.members(group.members.length)} · ${L.encrypted}`
                 : G.status[conv.status]
               : active
                 ? L.encrypted
@@ -169,7 +173,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             )}
           </div>
         </div>
-        {group && active && config.calls.enabled && (
+        {group && active && config.calls.enabled && group.members.length <= MAX_GROUP_MEMBERS && (
           <button
             className="icon accent"
             onClick={() => void session.groupCalls.join(pubkey)}
@@ -180,7 +184,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             <IconPhone size={21} />
           </button>
         )}
-        {group && active && config.calls.enabled && (
+        {group && active && config.calls.enabled && group.members.length <= MAX_GROUP_MEMBERS && (
           <button
             className="icon accent"
             onClick={() => void session.groupCalls.join(pubkey, true)}
@@ -213,6 +217,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
           <div className="menu" onClick={() => setMenu(false)}>
             {group ? (
               <>
+                {group.event && <button onClick={() => setEventQr(true)}>{t.event.qr}</button>}
                 <button onClick={() => setMembersOpen(true)}>{G.membersTitle}</button>
                 <button className="danger" onClick={() => session.leaveGroup(pubkey)}>
                   {G.leave}
@@ -415,6 +420,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       {reacting && <div className="react-backdrop" onClick={() => setReacting(null)} />}
 
       {group && membersOpen && <Members gid={pubkey} onClose={() => setMembersOpen(false)} />}
+      {group?.event && eventQr && <EventQrSheet gid={pubkey} onClose={() => setEventQr(false)} />}
 
       {viewingMsg && (
         <TimedViewer pubkey={pubkey} m={viewingMsg} onClose={() => setViewing(null)} />

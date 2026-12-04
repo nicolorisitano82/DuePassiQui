@@ -3,20 +3,25 @@
   "private": true,
   "version": "0.0.0",
   "license": "GPL-3.0-or-later",
-  "repository": { "type": "git", "url": "https://github.com/nicolorisitano82/DuePassiQui.git" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nicolorisitano82/DuePassiQui.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "release": "npm run build && rm -rf release && mkdir -p release && cp dist/.htaccess release/htaccess && cp dist/.htaccess dist/htaccess && cd dist && zip -qr -X ../release/duepassiqui-altervista.zip . -x '*.DS_Store' -x '.htaccess' && rm htaccess",
+    "cities": "node scripts/cities.mjs",
+    "release": "node scripts/cities.mjs && npm run build && rm -rf release && mkdir -p release && cp dist/.htaccess release/htaccess && cp dist/.htaccess dist/htaccess && cd dist && zip -qr -X ../release/duepassiqui-altervista.zip . -x '*.DS_Store' -x '.htaccess' && rm htaccess",
     "og-image": "'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --window-size=1200,630 --screenshot=design/og-image.png \"file://$PWD/design/og-image.html\" && sips -s format jpeg -s formatOptions 88 design/og-image.png --out public/og-image.jpg >/dev/null && rm design/og-image.png"
   },
   "dependencies": {
     "@noble/hashes": "^2.0.1",
     "ngeohash": "^0.6.4",
     "nostr-tools": "^2.26.1",
+    "qrcode-generator": "^1.4.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "three": "^0.170.0"

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { TrustBadges } from './Trust'
 import { RouletteCard, Spots } from './Fun'
+import { GrowthRows, Plans } from './Growth'
 import { useTrust } from '../lib/identity'
 import { session, type Conv } from '../lib/session'
 import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME } from '../lib/config'
@@ -65,6 +66,7 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
       )}
       <Availability />
       <RouletteCard />
+      <Plans />
       <ZoneGroups openChat={openChat} />
       <section>
         <h2 className="section-title">
@@ -122,6 +124,7 @@ export function ChatsTab({ openChat, selected }: ListProps) {
 
   return (
     <div className="page">
+      <GrowthRows openChat={openChat} />
       {incoming.length > 0 && (
         <section>
           <h2 className="section-title">

@@ -59,6 +59,7 @@ import {
   isVideoMime,
   isAudioMime,
   GIF_MIME,
+  isAvKind,
   IMAGE_MIME,
   maxBytesFor,
   cleanPlace,
@@ -87,7 +88,7 @@ import { hasAccepted } from './terms'
 import { loadFound, openSpot, saveFound, sealSpot, spotCell, spotCellsAround, spotTag, type FoundSpot } from './spots'
 import { beaconSeed } from './beacon'
 import { ROULETTE_CHAT_MS, ROULETTE_DECIDE_MS, ROULETTE_SEEK_MS, roulettePartner, rouletteSlot } from './roulette'
-import { KIND_SPOT, MAX_SPOT, SPOT_EVERY_MS, SPOT_MAX_DAYS, SPOT_POW } from './config'
+import { KIND_SPOT, MAX_SPOT, SPOT_EVERY_MS, SPOT_MAX_DAYS, SPOT_POW, MAX_EVENT_MEMBERS, MAX_PLANS_PER_DAY, PLAN_AHEAD_MS, PLAN_LASTS_MS } from './config'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { KIND_VOUCH, REP_CACHE_MS, TICKET_REQUIRED_FROM, VOUCH_NS, VOUCH_POW } from './config'
 
@@ -141,6 +142,8 @@ export type ConvStatus = 'outgoing' | 'incoming' | 'active' | 'declined' | 'clos
 export type GroupInfo = {
   /** Gruppo aperto a chi è in zona: si entra senza invito finché c'è posto. */
   open?: boolean
+  /** Evento con QR: fine prevista (ms). Fino a MAX_EVENT_MEMBERS persone, chiamate solo fino a 8. */
+  event?: number
   admin: string
   v: number
   members: GroupMember[]
@@ -226,7 +229,13 @@ export type State = {
   beacons: Record<string, number>
   /** Appuntamento sicuro con un contatto senza app (via link). */
   safeLink: { gpk: string; url: string; safe: SafeDate } | null
+  /** "Ci sarò" annunciati in zona. */
+  plans: Plan[]
+  /** Chat da aprire dopo un invito o un evento via link. */
+  openRequest: string | null
 }
+
+export type Plan = { id: string; pubkey: string; nick: string; k: AvailabilityKind; at: number; place: string; exp: number; ib: string[] }
 
 export type SafeFix = { lat: number; lon: number; acc: number; at: number }
 export type SafeDate = {
@@ -502,6 +511,8 @@ class Session {
       roulette: null,
       beacons: {},
       safeLink: null,
+      plans: [],
+      openRequest: null,
     }
   }
 
@@ -702,6 +713,7 @@ class Session {
       status: 'locating',
       net: { ...this.state.net, checked: PRESENCE_POOL.length + INBOX_POOL.length, healthy: this.healthy.size, inbox },
     })
+    this.flushLink()
     this.subscribeInbox()
     if (saved) this.restorePending(saved)
     this.saveNow()
@@ -1093,7 +1105,7 @@ class Session {
     const at = Date.now()
 
     // "Richieste solo da chi è stato incontrato di persona": prima si leggono gli attestati.
-    if (p.t === 'req' && !conv && trust().verifiedRequests && !trustChecked) {
+    if (p.t === 'req' && !conv && trust().verifiedRequests && !trustChecked && p.inv !== this.inviteCode()) {
       void this.lookupRep(from).then((rep) => {
         if ((rep?.count ?? 0) >= 1) this.onPayload(from, p, true)
       })
@@ -1111,6 +1123,19 @@ class Session {
         return
       }
       if (conv) return // già in corso o chiusa
+      // Ha usato il mio invito personale (QR o link): la chat si apre subito.
+      if (p.inv && p.inv === this.inviteCode()) {
+        this.setConv({
+          pubkey: from, status: 'active', profile: { nick: p.n, description: p.d, tags: p.tags },
+          messages: [
+            { id: localId(), at, from: 'system', kind: 'text', text: tr().invite.joined(p.n) },
+            ...(p.text ? [{ id: localId(), at, from: 'them' as const, kind: 'text' as const, text: p.text }] : []),
+          ],
+          unread: 1, updatedAt: at,
+        })
+        void this.send(from, { t: 'acc' })
+        return
+      }
       const pending = Object.values(this.state.convs).filter((c) => c.status === 'incoming').length
       if (pending >= MAX_PENDING_REQUESTS) return
       const messages: Msg[] = p.text ? [{ id: localId(), at, from: 'them', kind: 'text', text: p.text }] : []
@@ -1489,15 +1514,22 @@ class Session {
   }
 
   // --- azioni utente ---
-  async requestChat(pubkey: string, text: string) {
+  /**
+   * Richiesta di chat. Di solito a chi è in zona; con `via` anche a chi non lo è (invito
+   * personale, "Ci sarò"): profilo e relay arrivano dal link o dall'annuncio, `inv` è il codice
+   * dell'invito (chi lo ha creato accetta subito).
+   */
+  async requestChat(pubkey: string, text: string, via?: { profile: Profile; ib?: string[]; inv?: string }) {
     const peer = this.state.peers[pubkey]
-    if (!peer || this.state.convs[pubkey]) return
+    if ((!peer && !via) || this.state.convs[pubkey] || pubkey === this.pk || this.isBlocked(pubkey)) return
+    if (via?.ib) this.noteInbox(pubkey, via.ib)
     const at = Date.now()
     const t = text.trim()
+    const profile = peer ? { nick: peer.nick, description: peer.description, tags: peer.tags } : via!.profile
     this.setConv({
       pubkey,
       status: 'outgoing',
-      profile: { nick: peer.nick, description: peer.description, tags: peer.tags },
+      profile,
       messages: t ? [{ id: localId(), at, from: 'me', kind: 'text', text: t }] : [],
       unread: 0,
       updatedAt: at,
@@ -1509,6 +1541,7 @@ class Session {
       tags: this.state.profile.tags,
       text: t,
       ib: this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)),
+      ...(via?.inv ? { inv: via.inv } : {}),
     })
     if (!ok) this.failNotice(pubkey)
   }
@@ -1854,6 +1887,141 @@ class Session {
     rememberMet(key)
     void this.publishVouch(key).then(() => setTimeout(() => void this.lookupRep(key, true), 3_000))
     if (this.pool && this.state.cell) this.publishPresence() // conteggio "incontrato di persona" aggiornato
+  }
+
+  // ---------- Invito personale, eventi con QR, link d'ingresso ----------
+  //
+  // Link con tutto il necessario dopo il `#` (il browser non lo manda al server):
+  //   #invite=<chiave>.<codice>.<nickname>   chat diretta con chi l'ha creato, anche fuori distanza
+  //   #event=<gruppo>.<admin>.<nome>          ingresso nell'evento (gruppo aperto) senza essere in zona
+
+  /** Codice del mio invito: cambia con la chiave (identità temporanea), resta con l'identità stabile. */
+  inviteCode(): string | null {
+    if (!this.pk) return null
+    try {
+      const x = JSON.parse(localStorage.getItem('duepassiqui.invite') ?? 'null')
+      if (x?.pk === this.pk && /^[0-9a-f]{16}$/.test(x.code)) return x.code
+      const code = randomHex(8)
+      localStorage.setItem('duepassiqui.invite', JSON.stringify({ pk: this.pk, code }))
+      return code
+    } catch {
+      return null
+    }
+  }
+
+  private linkBase() {
+    return location.origin + location.pathname
+  }
+
+  inviteLink(): string | null {
+    const code = this.inviteCode()
+    if (!this.pk || !code) return null
+    return `${this.linkBase()}#invite=${this.pk}.${code}.${encodeURIComponent(this.myNick())}`
+  }
+
+  eventLink(gid: string): string | null {
+    const c = this.state.convs[gid]
+    if (!c?.group?.event) return null
+    return `${this.linkBase()}#event=${gid}.${c.group.admin}.${encodeURIComponent(c.profile.nick)}`
+  }
+
+  /** Crea un evento: gruppo aperto con QR, fino a 50 persone, che dura `hours` ore. */
+  createEvent(name: string, hours: number): string | null {
+    const gid = this.createGroup(name, [], '', true)
+    if (!gid) return null
+    const c = this.state.convs[gid]
+    if (c?.group) this.setGroup(gid, { event: Date.now() + Math.min(24, Math.max(1, hours)) * 3600_000 })
+    return gid
+  }
+
+  /** Link aperto (invito o evento): si usa appena la sessione è pronta. */
+  private pendingLink: { kind: 'invite'; pk: string; code: string; nick: string } | { kind: 'event'; gid: string; admin: string; name: string } | null = null
+
+  openLink(hash: string): boolean {
+    const inv = /^#invite=([0-9a-f]{64})\.([0-9a-f]{16})\.?(.*)$/.exec(hash)
+    const ev = /^#event=([0-9a-f]{64})\.([0-9a-f]{64})\.?(.*)$/.exec(hash)
+    const dec = (x: string) => {
+      try {
+        return decodeURIComponent(x)
+      } catch {
+        return ''
+      }
+    }
+    if (inv) this.pendingLink = { kind: 'invite', pk: inv[1], code: inv[2], nick: cleanNick(dec(inv[3])) || '—' }
+    else if (ev) this.pendingLink = { kind: 'event', gid: ev[1], admin: ev[2], name: cleanGroupName(dec(ev[3])) || '—' }
+    else return false
+    this.flushLink()
+    return true
+  }
+
+  private flushLink() {
+    const l = this.pendingLink
+    if (!l || !this.pk || !this.state.net.inbox.length) return
+    this.pendingLink = null
+    if (l.kind === 'invite') {
+      if (l.pk === this.pk) return
+      void this.requestChat(l.pk, '', { profile: { nick: l.nick, description: '', tags: [] }, inv: l.code })
+      this.set({ openRequest: l.pk })
+    } else {
+      if (this.state.convs[l.gid] || l.admin === this.pk) return this.set({ openRequest: l.gid })
+      const me = this.meAsMember()
+      this.setConv({
+        pubkey: l.gid, status: 'outgoing', profile: { nick: l.name, description: '', tags: [] },
+        group: { admin: l.admin, v: 0, members: [], invited: [], open: true },
+        messages: [{ id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().zone.joining }],
+        unread: 0, updatedAt: Date.now(),
+      })
+      void this.send(l.admin, { t: 'g-join', gid: l.gid, n: me.n, ib: me.ib })
+      this.set({ openRequest: l.gid })
+    }
+  }
+
+  /** L'interfaccia ha aperto la chat richiesta dal link. */
+  clearOpenRequest() {
+    if (this.state.openRequest) this.set({ openRequest: null })
+  }
+
+  // ---------- Ci sarò ----------
+  //
+  // Annuncio pubblico di zona (come la bacheca, tipo 'plan'): attività, ora, luogo facoltativo.
+  // Scade due ore dopo l'ora indicata. Chi è in zona vede "alle 21 ci saranno 4 persone qui".
+
+  plansToday(): number {
+    try {
+      const x = JSON.parse(localStorage.getItem('duepassiqui.plans') ?? '[]') as number[]
+      return x.filter((t) => Date.now() - t < 24 * 3600_000).length
+    } catch {
+      return 0
+    }
+  }
+
+  async addPlan(k: AvailabilityKind, at: number, place: string): Promise<boolean> {
+    if (!this.pool || !this.state.cell || this.plansToday() >= MAX_PLANS_PER_DAY) return false
+    if (at < Date.now() - 30 * 60_000 || at > Date.now() + PLAN_AHEAD_MS) return false
+    await new Promise((r) => setTimeout(r, 30))
+    const exp = Math.floor((at + PLAN_LASTS_MS) / 1000)
+    const ev = this.zoneEvent(
+      { type: 'plan', k, at, place: cleanPlace(place).slice(0, 60), n: this.myNick(), ib: this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)) },
+      exp,
+    )
+    if (!ev) return false
+    try {
+      const x = JSON.parse(localStorage.getItem('duepassiqui.plans') ?? '[]') as number[]
+      localStorage.setItem('duepassiqui.plans', JSON.stringify([...x.filter((t) => Date.now() - t < 24 * 3600_000), Date.now()]))
+    } catch {
+      /* ignora */
+    }
+    this.publishZone(ev)
+    this.onZone(ev)
+    return true
+  }
+
+  deletePlan(id: string) {
+    const p = this.state.plans.find((x) => x.id === id)
+    if (!p || p.pubkey !== this.pk || !this.sk || !this.pool) return
+    const ev = finalizeEvent({ kind: 5, created_at: Math.floor(Date.now() / 1000), tags: [['e', id], ['k', String(KIND_ZONE)]], content: '' }, this.sk)
+    this.publishZone(ev)
+    this.set({ plans: this.state.plans.filter((x) => x.id !== id) })
   }
 
   // ---------- Tracce nei luoghi ----------
@@ -2604,7 +2772,7 @@ class Session {
     if (!this.pool || !this.state.cell) return
     this.zoneSub?.close()
     this.zoneDelSub?.close()
-    const since = Math.floor(Date.now() / 1000) - 6 * 3600
+    const since = Math.floor((Date.now() - PLAN_AHEAD_MS - PLAN_LASTS_MS) / 1000) // fino a 26 ore ("Ci sarò" per domani)
     const areas = areaOf(this.state.cell, this.state.radius, listenPrecision(this.state.radius))
     this.zoneSub = this.pool.subscribe(
       this.state.net.listen,
@@ -2621,10 +2789,13 @@ class Session {
   private onZone(ev: NostrEvent) {
     const now = Math.floor(Date.now() / 1000)
     if (ev.kind !== KIND_ZONE || getPow(ev.id) < ZONE_POW || this.state.blocked.includes(ev.pubkey)) return
-    if (this.hiddenPosts.has(ev.id) || now - ev.created_at > 6 * 3600 || ev.created_at - now > 60) return
+    // "Ci sarò" può riguardare domani: vive fino a 26 ore; bacheca e gruppi al massimo 6.
+    const long = ev.content.includes('"type":"plan"')
+    const maxS = long ? (PLAN_AHEAD_MS + PLAN_LASTS_MS) / 1000 + 60 : 6 * 3600 + 60
+    if (this.hiddenPosts.has(ev.id) || now - ev.created_at > maxS || ev.created_at - now > 60) return
     if (!ev.tags.some((t) => t[0] === 't' && t[1] === APP_TAG)) return
     const exp = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1])
-    if (!exp || exp <= now || exp - ev.created_at > 6 * 3600 + 60) return
+    if (!exp || exp <= now || exp - ev.created_at > maxS) return
     const cell = ev.tags.find((t) => t[0] === 'g' && t[1]?.length === GEOHASH_PRECISION)?.[1]
     if (!cell || !this.state.cell) return
     let c: Record<string, unknown>
@@ -2646,6 +2817,15 @@ class Session {
         .sort((a, b) => b.at - a.at)
         .slice(0, 100)
       this.set({ board })
+    } else if (c.type === 'plan' && typeof c.n === 'string' && isAvKind(c.k) && typeof c.at === 'number') {
+      const nick = cleanNick(c.n)
+      const at = c.at
+      if (!isValidNick(nick) || at > Date.now() + PLAN_AHEAD_MS + 60_000 || this.state.plans.some((p) => p.id === ev.id)) return
+      const plan: Plan = {
+        id: ev.id, pubkey: ev.pubkey, nick, k: c.k, at, place: typeof c.place === 'string' ? cleanPlace(c.place).slice(0, 60) : '',
+        exp: exp * 1000, ib: cleanInbox(c.ib),
+      }
+      this.set({ plans: [...this.state.plans, plan].filter((p) => p.exp > Date.now()).sort((a, b) => a.at - b.at).slice(0, 200) })
     } else if (c.type === 'og' && typeof c.gid === 'string' && /^[0-9a-f]{64}$/.test(c.gid) && typeof c.name === 'string') {
       const name = cleanGroupName(c.name)
       const count = typeof c.count === 'number' ? Math.max(1, Math.min(MAX_GROUP_MEMBERS, Math.floor(c.count))) : 1
@@ -2660,12 +2840,16 @@ class Session {
     const ids = ev.tags.filter((t) => t[0] === 'e').map((t) => t[1])
     const board = this.state.board.filter((p) => !(ids.includes(p.id) && p.pubkey === ev.pubkey))
     if (board.length !== this.state.board.length) this.set({ board })
+    const plans = this.state.plans.filter((p) => !(ids.includes(p.id) && p.pubkey === ev.pubkey))
+    if (plans.length !== this.state.plans.length) this.set({ plans })
   }
 
   /** Toglie dalla bacheca e dai gruppi in zona ciò che è scaduto. */
   private pruneZone() {
     const now = Date.now()
     const board = this.state.board.filter((p) => p.exp > now && !this.state.blocked.includes(p.pubkey))
+    const plans = this.state.plans.filter((p) => p.exp > now && !this.isBlocked(p.pubkey))
+    if (plans.length !== this.state.plans.length) this.set({ plans })
     const zoneGroups = Object.fromEntries(Object.entries(this.state.zoneGroups).filter(([, z]) => z.exp > now))
     if (board.length !== this.state.board.length || Object.keys(zoneGroups).length !== Object.keys(this.state.zoneGroups).length) {
       this.set({ board, zoneGroups })
@@ -2792,8 +2976,8 @@ class Session {
   private publishMembers(gid: string, extra: string[] = []) {
     const c = this.state.convs[gid]
     if (!c?.group || c.group.admin !== this.pk) return
-    const { v, admin, members } = c.group
-    const p: Payload = { t: 'g-mem', gid, name: c.profile.nick, v, admin, members }
+    const { v, admin, members, event } = c.group
+    const p: Payload = { t: 'g-mem', gid, name: c.profile.nick, v, admin, members, ...(event ? { ev: event } : {}) }
     this.toMembers(c, p, uniq([...this.otherMembers(c), ...extra]))
   }
 
@@ -2973,7 +3157,7 @@ class Session {
         if (!g || c.status !== 'active' || g.admin !== this.pk) return
         if (g.members.some((m) => m.pk === from)) return void this.publishMembers(p.gid) // conferma persa: si rimanda
         // Gruppo aperto: entra chi lo chiede, finché c'è posto. Altrimenti solo chi è stato invitato.
-        if ((!g.open && !g.invited.some((m) => m.pk === from)) || g.members.length >= MAX_GROUP_MEMBERS) return
+        if ((!g.open && !g.invited.some((m) => m.pk === from)) || g.members.length >= (g.event ? MAX_EVENT_MEMBERS : MAX_GROUP_MEMBERS)) return
         this.noteInbox(from, p.ib)
         this.setGroup(p.gid, {
           members: [...g.members, { pk: from, n: p.n, ib: p.ib }],
@@ -3009,7 +3193,7 @@ class Session {
         }
         if (c.status === 'outgoing' && inside) {
           // Richiesta di entrare in un gruppo aperto accolta.
-          this.updateConv(p.gid, { status: 'active', profile: { ...c.profile, nick: p.name }, group: { ...g, v: p.v, admin: p.admin, members: p.members } })
+          this.updateConv(p.gid, { status: 'active', profile: { ...c.profile, nick: p.name }, group: { ...g, v: p.v, admin: p.admin, members: p.members, ...(p.ev ? { event: p.ev } : {}) } })
           this.sys(p.gid, T.youJoined)
           return
         }
@@ -3023,7 +3207,7 @@ class Session {
           }
           if (p.admin !== g.admin && p.admin !== this.pk) this.sys(p.gid, T.newAdmin(p.members.find((m) => m.pk === p.admin)?.n ?? '—'))
         }
-        this.updateConv(p.gid, { profile: { ...c.profile, nick: p.name }, group: { ...g, v: p.v, admin: p.admin, members: p.members } })
+        this.updateConv(p.gid, { profile: { ...c.profile, nick: p.name }, group: { ...g, v: p.v, admin: p.admin, members: p.members, ...(p.ev ? { event: p.ev } : {}) } })
         return
       }
       case 'g-leave': {

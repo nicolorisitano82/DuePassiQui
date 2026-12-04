@@ -229,3 +229,10 @@ export const MAX_SPOT = 280
 export const SPOT_MAX_DAYS = 7
 /** Una traccia ogni 5 minuti (limite solo locale). */
 export const SPOT_EVERY_MS = 5 * 60_000
+
+/** Eventi (gruppi aperti con QR): fino a 50 persone; le chiamate di gruppo restano fino a 8. */
+export const MAX_EVENT_MEMBERS = 50
+/** "Ci sarò": al massimo 3 annunci al giorno (limite locale) e fino a 24 ore prima. */
+export const MAX_PLANS_PER_DAY = 3
+export const PLAN_AHEAD_MS = 24 * 3600_000
+export const PLAN_LASTS_MS = 2 * 3600_000

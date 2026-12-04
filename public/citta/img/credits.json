@@ -1,0 +1,137 @@
+{
+  "bologna": {
+    "author": "Nick.mon",
+    "license": "CC0",
+    "licenseUrl": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "page": "https://commons.wikimedia.org/wiki/File:Piazza_Maggiore_2025.jpg",
+    "width": 720,
+    "height": 960,
+    "alt": "Piazza Maggiore (Bologna)"
+  },
+  "milano": {
+    "author": "Jiuguang Wang",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Milan_Cathedral_from_Piazza_del_Duomo.jpg",
+    "width": 800,
+    "height": 601,
+    "alt": "Duomo di Milano"
+  },
+  "roma": {
+    "author": "FeaturedPics",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Colosseo_2020.jpg",
+    "width": 960,
+    "height": 672,
+    "alt": "Colosseo"
+  },
+  "napoli": {
+    "author": "PaestumPaestum",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Castel_dell%27_Ovo.jpg",
+    "width": 960,
+    "height": 597,
+    "alt": "Castel dell'Ovo"
+  },
+  "torino": {
+    "author": "Wikibusters",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Mole_Antonelliana_in_Turin.jpg",
+    "width": 813,
+    "height": 960,
+    "alt": "Mole Antonelliana"
+  },
+  "firenze": {
+    "author": "Larry Lamsa",
+    "license": "CC BY 2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Firenze_aka_Florence,_Italy_(42195674311).jpg",
+    "width": 960,
+    "height": 641,
+    "alt": "Ponte Vecchio"
+  },
+  "genova": {
+    "author": "Carlo grifone",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Genova,_A_Lanterna.jpg",
+    "width": 637,
+    "height": 960,
+    "alt": "Lanterna di Genova"
+  },
+  "palermo": {
+    "author": "Carlo Pelagalli",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Cattedrale_di_Palermo._-_panoramio.jpg",
+    "width": 960,
+    "height": 561,
+    "alt": "Cattedrale di Palermo"
+  },
+  "bari": {
+    "author": "Berthold Werner",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Bari_BW_2016-10-19_13-35-11_stitch.jpg",
+    "width": 960,
+    "height": 814,
+    "alt": "Basilica di San Nicola"
+  },
+  "venezia": {
+    "author": "Mariordo (Mario Roberto Dur\u00e1n Ortiz)",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Aerial_view_Venice_07_2017_4995.jpg",
+    "width": 800,
+    "height": 532,
+    "alt": "Canal Grande"
+  },
+  "padova": {
+    "author": "Giovanni Valle",
+    "license": "Public domain",
+    "licenseUrl": "",
+    "page": "https://commons.wikimedia.org/wiki/File:Pianta_Valle_Particolare_Prato.jpg",
+    "width": 800,
+    "height": 727,
+    "alt": "Prato della Valle"
+  },
+  "verona": {
+    "author": "Claconvr",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Arena-XE3F2406a.jpg",
+    "width": 960,
+    "height": 540,
+    "alt": "Arena di Verona"
+  },
+  "catania": {
+    "author": "Dariolp83",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Piazza_Duomo,_Catania.jpg",
+    "width": 800,
+    "height": 529,
+    "alt": "Piazza del Duomo (Catania)"
+  },
+  "pisa": {
+    "author": "PaestumPaestum",
+    "license": "CC BY 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Exterior_of_the_Leaning_Tower_(Pisa)_in_April_2024.jpg",
+    "width": 459,
+    "height": 960,
+    "alt": "Torre di Pisa"
+  },
+  "trieste": {
+    "author": "Autore sconosciuto",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "http://creativecommons.org/licenses/by-sa/3.0/",
+    "page": "https://commons.wikimedia.org/wiki/File:PiazzaUnit%C3%A0_1.jpg",
+    "width": 960,
+    "height": 720,
+    "alt": "Piazza Unit\u00e0 d'Italia"
+  }
+}
