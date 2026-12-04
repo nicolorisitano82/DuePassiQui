@@ -6,7 +6,8 @@ import { RoomView, TripsView } from './Places'
 import { useTrust } from '../lib/identity'
 import { session, type Conv } from '../lib/session'
 import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME } from '../lib/config'
-import { IconBack, IconBoard, IconCalendar, IconChat, IconChevron, IconDice, IconGroup, IconPin, IconPlane, IconSparkle } from './icons'
+import { IconBack, IconBoard, IconCalendar, IconChat, IconChevron, IconDice, IconGroup, IconHome, IconPin, IconPlane, IconSparkle } from './icons'
+import { HomeSheet } from './Safe'
 import { AVAILABILITY, type AvailabilityKind, type Presence } from '../lib/protocol'
 import { ReportSheet, ReportWarn } from './Report'
 import { Board, ZoneGroups } from './Zone'
@@ -25,6 +26,7 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
   const [filter, setFilter] = useState<AvailabilityKind | null>(null)
   // Una sezione di "Esplora" aperta al posto dell'elenco (null = elenco dei vicini).
   const [view, setView] = useState<ExploreView | null>(null)
+  const [homeOpen, setHomeOpen] = useState(false)
   // Con tante persone: prime 30, poi "Mostra altre" (una lista infinita non si scorre comunque).
   const [limit, setLimit] = useState(PAGE)
   useTick(5000)
@@ -125,7 +127,8 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
           </>
         )}
       </section>
-      <Explore onOpen={setView} />
+      <Explore onOpen={setView} onHome={() => setHomeOpen(true)} />
+      {homeOpen && <HomeSheet onClose={() => setHomeOpen(false)} />}
         </>
       )}
     </div>
@@ -501,12 +504,13 @@ function Availability() {
 }
 
 type ExploreView = 'room' | 'roulette' | 'plans' | 'trips' | 'groups' | 'spots' | 'board'
+type ExploreTile = ExploreView | 'home'
 
 /**
  * "Esplora": gli altri modi per incontrarsi, raccolti in riquadri compatti con il loro conteggio.
  * Ognuno si apre al posto dell'elenco dei vicini, così la colonna resta ordinata.
  */
-function Explore({ onOpen }: { onOpen: (v: ExploreView) => void }) {
+function Explore({ onOpen, onHome }: { onOpen: (v: ExploreView) => void; onHome: () => void }) {
   const st = useSession()
   const { t } = useI18n()
   const E = t.explore
@@ -519,7 +523,9 @@ function Explore({ onOpen }: { onOpen: (v: ExploreView) => void }) {
   const seeking = st.roulette && st.roulette.until > now
   const roomN = st.room.length
   const arriving = st.trips.filter((x) => x.pubkey !== session.me && x.to > now).length
-  const tiles: { id: ExploreView; icon: React.ReactNode; tone: string; title: string; sub: string; n?: number; on?: boolean }[] = [
+  const homeOn = session.mySafeDate()?.safe.mode === 'home'
+  const tiles: { id: ExploreTile; icon: React.ReactNode; tone: string; title: string; sub: string; n?: number; on?: boolean }[] = [
+    { id: 'home', icon: <IconHome size={20} />, tone: 'home', title: t.home.tile, sub: homeOn ? t.home.tileOn : t.home.tileSub, on: homeOn },
     { id: 'room', icon: <IconChat size={20} />, tone: 'room', title: t.room.tile, sub: roomN ? t.room.tileN(roomN) : t.room.tileSub, n: roomN },
     { id: 'roulette', icon: <IconDice size={20} />, tone: 'dice', title: E.roulette, sub: seeking ? E.rouletteOn : E.rouletteSub, on: !!seeking },
     { id: 'plans', icon: <IconCalendar size={20} />, tone: 'plans', title: E.plans, sub: plans ? E.plansN(plans) : E.plansSub, n: plans },
@@ -533,7 +539,7 @@ function Explore({ onOpen }: { onOpen: (v: ExploreView) => void }) {
       <h2 className="section-title">{E.title}</h2>
       <div className="explore-grid">
         {tiles.map((x) => (
-          <button key={x.id} className={`explore-tile ${x.on ? 'on' : ''}`} onClick={() => onOpen(x.id)}>
+          <button key={x.id} className={`explore-tile ${x.on ? 'on' : ''}`} onClick={() => (x.id === 'home' ? onHome() : onOpen(x.id))}>
             <span className={`action-icon ${x.tone}`} aria-hidden>
               {x.icon}
             </span>

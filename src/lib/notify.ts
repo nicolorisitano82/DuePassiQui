@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { session, type Conv, type Msg } from './session'
+import { session, safeAlarmTitle, type Conv, type Msg } from './session'
 import { tr } from '../i18n'
 
 /**
@@ -184,18 +184,26 @@ export function startNotifications() {
     for (const c of Object.values(session.getState().convs)) {
       const s = c.safe
       if (!s) continue
-      const key = `${c.pubkey}:${s.startedAt}:${s.status}:${s.reminded ? 1 : 0}`
+      const key = `${c.pubkey}:${s.startedAt}:${s.status}:${s.why ?? ''}:${s.reminded ? 1 : 0}:${s.asked ?? 0}`
       if (safeSeen.has(key)) continue
       safeSeen.add(key)
       if (s.role === 'guard' && (s.status === 'sos' || s.status === 'late')) {
-        void show(s.status === 'sos' ? S.alertSos(c.profile.nick) : S.alertLate(c.profile.nick), S.alertHint, c.pubkey, `safe-${c.pubkey}`, true, true)
+        void show(safeAlarmTitle(c.profile.nick, s), S.alertHint, c.pubkey, `safe-${c.pubkey}`, true, true)
+      } else if (s.role === 'me' && s.status === 'active' && s.asked) {
+        void show(tr().home.stillTitle, tr().home.stillText, c.pubkey, `safe-${c.pubkey}`, true, true)
       } else if (s.role === 'me' && s.status === 'active' && s.reminded) {
         void show(S.title, S.remind, c.pubkey, `safe-${c.pubkey}`, true)
       }
     }
     // Appuntamento con un contatto via link: stesso promemoria.
     const l = session.getState().safeLink
-    if (l?.safe.status === 'active' && l.safe.reminded) {
+    if (l?.safe.status === 'active' && l.safe.asked) {
+      const key = `link-ask:${l.safe.asked}`
+      if (!safeSeen.has(key)) {
+        safeSeen.add(key)
+        void show(tr().home.stillTitle, tr().home.stillText, '', 'safe-link', true, true)
+      }
+    } else if (l?.safe.status === 'active' && l.safe.reminded) {
       const key = `link:${l.safe.startedAt}:${l.safe.until}`
       if (!safeSeen.has(key)) {
         safeSeen.add(key)

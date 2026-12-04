@@ -65,6 +65,14 @@ export const IconVideo = (p: P) => (
   </Svg>
 )
 
+export const IconHome = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 11.2 12 4.5l8 6.7" />
+    <path d="M6.2 9.6V19h11.6V9.6" />
+    <path d="M10 19v-4.6h4V19" />
+  </Svg>
+)
+
 export const IconScreen = (p: P) => (
   <Svg {...p}>
     <rect x="3" y="4.5" width="18" height="12" rx="2.2" />

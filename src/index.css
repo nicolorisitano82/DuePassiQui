@@ -610,6 +610,10 @@ html.app-hidden .nosave img, html.app-hidden .nosave video { filter: blur(28px);
   display: flex; align-items: center; gap: 12px; padding: 9px 12px; min-height: 50px; text-align: left; font-size: 16px; width: 100%;
 }
 .pick + .pick { border-top: 0.5px solid var(--hair); }
+/* Scelta in un elenco: il pallino vero resta nascosto (ma accessibile), si vede il segno di spunta. */
+.pick { position: relative; cursor: pointer; }
+.pick input[type='radio'] { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.pick input[type='radio']:focus-visible + .pick-check { box-shadow: 0 0 0 3px var(--accent-soft), inset 0 0 0 1.5px var(--accent); }
 .pick.dim { opacity: 0.6; }
 .pick .chip { flex: 0 0 auto; padding: 6px 12px; background: var(--surface-2); color: var(--accent); font-weight: 600; }
 .pick-check {
@@ -981,6 +985,15 @@ section > .card + .card { margin-top: 10px; }
 }
 .action-icon.sparkle { background: linear-gradient(145deg, #ffb340, #ff6b4f); }
 .action-icon.dice { background: linear-gradient(145deg, #7d7aff, #bf5af2); }
+.action-icon.home { background: linear-gradient(145deg, #30d158, #0a84ff); }
+/* Rientro sicuro */
+.home-opts { display: flex; flex-direction: column; gap: 10px; margin: 4px 0; }
+.home-opts .toggle { margin: 6px 0 0; }
+.home-opts .toggle small { font-size: 12.5px; }
+.home-save { align-self: center; }
+.safe-alarm.still .safe-alarm-icon { background: #ff9f0a; }
+.still-left { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; color: #ff9f0a; margin: 4px 0; }
+.safe-banner.quiet { background: rgba(255, 159, 10, 0.16); }
 .action-icon.spin svg { animation: dice 1.4s var(--ease) infinite; }
 .action-text {
   flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 0;

@@ -92,6 +92,7 @@ import { hasAccepted } from './terms'
 import { loadFound, openSpot, placeTag, roomCell, saveFound, sealSpot, spotCell, spotCellsAround, spotTag, timeOpen, timeSeal, type FoundSpot } from './spots'
 import { beaconSeed } from './beacon'
 import { ROULETTE_CHAT_MS, ROULETTE_DECIDE_MS, ROULETTE_SEEK_MS, roulettePartner, rouletteSlot } from './roulette'
+import { HOME_FIX_MS, HOME_STILL_MS, HOME_ASK_MS, HOME_SIGNAL_ALARM_MS } from './config'
 import { KIND_ROOM, ROOM_POW, ROOM_TTL_S, ROOM_EVERY_MS, MAX_ROOM_MSG, MAX_TRIP_DAYS, TRIP_AHEAD_DAYS, TRIP_SEE_KM, CAPSULE_MAX_DAYS } from './config'
 import ngeohash from 'ngeohash'
 import { cityById } from './places'
@@ -260,7 +261,31 @@ export type SafeDate = {
   last?: SafeFix
   /** Promemoria "tutto bene?" già mostrato (solo per role 'me'). */
   reminded?: boolean
+  /** Rientro sicuro (invece di un appuntamento): posizione ogni 30 s, arrivo e soste controllati. */
+  mode?: 'home'
+  /** Rientro, mio: dove arrivo (resta sul dispositivo, non viene mai inviato). */
+  dest?: { lat: number; lon: number }
+  /** Rientro, mio: ultimo spostamento vero (per accorgersi di una sosta lunga). */
+  moved?: { lat: number; lon: number; at: number }
+  /** Rientro, mio: da quando chiedo "Tutto ok?" dopo una sosta (senza risposta → aiuto). */
+  asked?: number
+  /** Rientro, mio: in caso di aiuto avviso anche chi ho conosciuto di persona ed è vicino. */
+  helpers?: boolean
+  /** Contatto: perché è scattato l'avviso (orario passato o nessun segnale). */
+  why?: 'time' | 'signal'
+  /** Contatto: avviso di una persona conosciuta di persona che chiede aiuto qui vicino. */
+  nearbyHelp?: boolean
 }
+
+/** Titolo dell'allarme per il contatto (appuntamento, rientro, aiuto qui vicino). */
+export function safeAlarmTitle(nick: string, s: SafeDate): string {
+  const T = tr()
+  if (s.status === 'sos') return T.safe.alertSos(nick)
+  if (s.mode === 'home') return s.why === 'signal' ? T.home.alertSignal(nick) : T.home.alertLate(nick)
+  return T.safe.alertLate(nick)
+}
+
+export { HOME_ASK_MS, HOME_QUIET_MS } from './config'
 
 export type Spot = {
   id: string; pubkey: string; nick: string; text: string; at: number; exp: number
@@ -1350,6 +1375,9 @@ class Session {
       case 'safe-u':
       case 'safe-sos':
         if (conv.status === 'active') this.onSafe(from, p)
+        return
+      case 'help':
+        if (conv.status === 'active' && conv.verified) this.onHelp(from, p)
         return
       case 'rl-k':
         if (conv.status === 'active') this.onRouletteKeep(from, p.keep)
@@ -2626,14 +2654,132 @@ class Session {
     return null
   }
 
-  /** "Tutto ok": finisce l'appuntamento e lo dice al contatto. */
-  safeOk() {
+  // ---------- Rientro sicuro ----------
+  // Come l'appuntamento sicuro, ma per tornare a casa: posizione ogni 30 s al contatto, arrivo
+  // riconosciuto da solo vicino a casa (la posizione di casa resta sul dispositivo), "Tutto ok?"
+  // dopo una sosta lunga e, senza risposta, aiuto automatico. Il contatto viene avvisato anche se
+  // non arrivano più posizioni (telefono spento, scarico, rubato).
+
+  /** Casa: salvata solo su questo dispositivo, serve a riconoscere l'arrivo. */
+  homePlace(): { lat: number; lon: number } | null {
+    try {
+      const x = JSON.parse(localStorage.getItem('duepassiqui.home') ?? 'null')
+      return x && typeof x.lat === 'number' && typeof x.lon === 'number' ? { lat: x.lat, lon: x.lon } : null
+    } catch {
+      return null
+    }
+  }
+
+  async saveHomeHere(): Promise<boolean> {
+    try {
+      const f = await preciseFix()
+      localStorage.setItem('duepassiqui.home', JSON.stringify({ lat: +f.lat.toFixed(5), lon: +f.lon.toFixed(5) }))
+      this.set({}) // aggiorna l'interfaccia
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  forgetHome() {
+    try {
+      localStorage.removeItem('duepassiqui.home')
+    } catch {
+      /* ignora */
+    }
+    this.set({})
+  }
+
+  /** Persone conosciute di persona (codice verificato), con chat attiva e vicine adesso. */
+  nearbyHelpers(): string[] {
+    const now = Date.now()
+    return Object.values(this.state.convs)
+      .filter((c) => !c.group && c.verified && c.status === 'active')
+      .filter((c) => {
+        const p = this.state.peers[c.pubkey]
+        return p && now - p.at < PEER_TTL_MS
+      })
+      .map((c) => c.pubkey)
+  }
+
+  /** Avvio del rientro. guardian: una chat o 'link'. Ritorna il link, se creato. */
+  async startHome(guardian: string | 'link', minutes: number, opts: { auto: boolean; helpers: boolean }): Promise<string | null> {
+    if (this.mySafeDate() || !this.pool) return null
+    const now = Date.now()
+    const until = now + Math.min(3 * 60, Math.max(10, minutes)) * 60_000
+    const dest = opts.auto ? this.homePlace() ?? undefined : undefined
+    const safe: SafeDate = { role: 'me', mode: 'home', until, withNick: '', startedAt: now, status: 'active', dest, helpers: opts.helpers }
+    const msg: Payload = { t: 'safe', on: true, until, with: '—', m: 'home' }
+    if (guardian === 'link') {
+      const { gpk, url } = this.makeSafeLink()
+      this.set({ safeLink: { gpk, url, safe } })
+      this.saveSafeLink()
+      await this.send(gpk, msg)
+      void this.sendSafeFix(gpk, false)
+      return url
+    }
+    const c = this.state.convs[guardian]
+    if (!c || c.group || c.status !== 'active') return null
+    this.updateConv(guardian, { safe })
+    this.sys(guardian, tr().home.startedMe(hhmm(until)))
+    if (!(await this.send(guardian, msg))) this.failNotice(guardian)
+    void this.sendSafeFix(guardian, false)
+    return null
+  }
+
+  /** Dopo una sosta: "Sto bene". */
+  homeStillOk() {
+    const m = this.mySafeDate()
+    if (!m || m.safe.mode !== 'home') return
+    this.patchMySafe(m.key, { ...m.safe, asked: undefined, moved: m.safe.moved ? { ...m.safe.moved, at: Date.now() } : undefined })
+  }
+
+  /** Posizione appena presa durante il rientro: arrivo e soste. */
+  private onMyHomeFix(key: string, fix: SafeFix) {
+    const m = this.mySafeDate()
+    if (!m || m.key !== key || m.safe.mode !== 'home') return
+    const s = m.safe
+    if (s.dest && distanceM(fix, s.dest) < Math.max(80, Math.min(fix.acc, 150))) return this.safeOk(true)
+    if (fix.acc > 150) return // posizione troppo imprecisa per giudicare una sosta
+    if (!s.moved || distanceM(fix, s.moved) > 40) return this.patchMySafe(key, { ...s, moved: { lat: fix.lat, lon: fix.lon, at: fix.at } })
+    if (!s.asked && fix.at - s.moved.at > HOME_STILL_MS) this.patchMySafe(key, { ...s, asked: Date.now() })
+  }
+
+  /** Arrivo al contatto anche a chi aiuta qui vicino: fine dell'allarme. */
+  private async sendHelp(sos: SafeFix | null) {
+    const p = sos ?? { lat: 0, lon: 0, acc: -1, at: Date.now() }
+    for (const pk of this.nearbyHelpers()) void this.send(pk, { t: 'help', ...p })
+  }
+
+  private onHelp(from: string, p: Extract<Payload, { t: 'help' }>) {
+    const c = this.state.convs[from]
+    if (!c) return
+    if (p.acc < 0 && p.lat === 0 && p.lon === 0 && c.safe?.nearbyHelp) {
+      // Fine: la persona sta bene (o è arrivata).
+      this.updateConv(from, { safe: { ...c.safe, status: 'ok' } })
+      return this.sys(from, tr().home.helpOver)
+    }
+    const fix: SafeFix | undefined = p.acc >= 0 ? { lat: p.lat, lon: p.lon, acc: p.acc, at: p.at } : undefined
+    this.updateConv(from, {
+      safe: { role: 'guard', mode: 'home', nearbyHelp: true, until: Date.now() + 3600_000, withNick: '', startedAt: Date.now(), status: 'sos', last: fix },
+    })
+    this.sys(from, tr().home.helpGuard)
+  }
+
+  /** "Tutto ok" (o arrivo riconosciuto): finisce e lo dice al contatto. */
+  safeOk(arrived = false) {
     const m = this.mySafeDate()
     if (!m) return
-    this.patchMySafe(m.key, { ...m.safe, status: 'ok' })
-    this.sys(m.key, tr().safe.okMe)
-    void this.send(m.key, { t: 'safe', on: false, until: m.safe.until, with: m.safe.withNick, ok: true })
+    const home = m.safe.mode === 'home'
+    const helped = home && m.safe.helpers && this.helpSent
+    this.patchMySafe(m.key, { ...m.safe, status: 'ok', asked: undefined })
+    this.sys(m.key, home ? (arrived ? tr().home.arrivedMe : tr().home.okMe) : tr().safe.okMe)
+    void this.send(m.key, { t: 'safe', on: false, until: m.safe.until, with: m.safe.withNick || '—', ok: true, ...(home ? { m: 'home' as const } : {}), ...(arrived ? { arr: true } : {}) })
+    if (helped) void this.sendHelp(null)
+    this.helpSent = false
   }
+
+  private helpSent = false
 
   /** Mi serve più tempo. */
   safeExtend(minutes: number) {
@@ -2648,13 +2794,18 @@ class Session {
   async safeSos() {
     const m = this.mySafeDate()
     if (!m) return
+    if (m.safe.asked) this.patchMySafe(m.key, { ...m.safe, asked: undefined })
     this.sys(m.key, tr().safe.sosSentMe)
-    await this.sendSafeFix(m.key, true)
+    const fix = await this.sendSafeFix(m.key, true)
+    if (m.safe.mode === 'home' && m.safe.helpers) {
+      this.helpSent = true
+      void this.sendHelp(fix)
+    }
   }
 
   private safeFixAt = 0
 
-  private async sendSafeFix(key: string, sos: boolean) {
+  private async sendSafeFix(key: string, sos: boolean): Promise<SafeFix | null> {
     this.safeFixAt = Date.now()
     let fix: Fix
     try {
@@ -2662,10 +2813,12 @@ class Session {
     } catch {
       // Senza posizione l'allarme parte comunque, con l'ultima nota.
       if (sos) void this.send(key, { t: 'safe-sos', lat: 0, lon: 0, acc: -1, at: Date.now() })
-      return
+      return null
     }
     const p = { lat: fix.lat, lon: fix.lon, acc: Math.round(fix.acc), at: Date.now() }
     void this.send(key, sos ? { t: 'safe-sos', ...p } : { t: 'safe-u', ...p })
+    if (!sos) this.onMyHomeFix(key, p)
+    return p
   }
 
   /** Il contatto fidato ha visto l'allarme: torna a stato normale (resta in chat il messaggio). */
@@ -2679,44 +2832,63 @@ class Session {
     const c = this.state.convs[from]
     if (!c) return
     const S = tr().safe
+    const H = tr().home
     if (p.t === 'safe') {
+      const home = p.m === 'home'
       if (p.on) {
-        const prev = c.safe?.role === 'guard' && c.safe.status !== 'ok' ? c.safe : null
+        const prev = c.safe?.role === 'guard' && c.safe.status !== 'ok' && !c.safe.nearbyHelp ? c.safe : null
         const until = Math.min(p.until, Date.now() + 7 * 3600_000)
         this.updateConv(from, {
-          safe: { role: 'guard', until, withNick: p.with, startedAt: prev?.startedAt ?? Date.now(), status: 'active', last: prev?.last },
+          safe: { role: 'guard', ...(home ? { mode: 'home' as const } : {}), until, withNick: p.with, startedAt: prev?.startedAt ?? Date.now(), status: 'active', last: prev?.last },
         })
-        this.sys(from, prev ? S.extendedGuard(hhmm(until)) : S.startedGuard(p.with, hhmm(until)))
+        this.sys(from, prev ? S.extendedGuard(hhmm(until)) : home ? H.startedGuard(hhmm(until)) : S.startedGuard(p.with, hhmm(until)))
       } else if (c.safe?.role === 'guard') {
         this.updateConv(from, { safe: { ...c.safe, status: 'ok' } })
-        this.sys(from, S.okGuard)
+        this.sys(from, home ? (p.arr ? H.arrivedGuard : H.okGuard) : S.okGuard)
       }
       return
     }
     if (c.safe?.role !== 'guard') return
     const fix: SafeFix | undefined = p.acc >= 0 ? { lat: p.lat, lon: p.lon, acc: p.acc, at: p.at } : c.safe.last
-    if (p.t === 'safe-u') return this.updateConv(from, { safe: { ...c.safe, last: fix } })
+    if (p.t === 'safe-u') {
+      // Segnale tornato dopo un avviso "nessun segnale": si torna in attesa normale.
+      if (c.safe.status === 'late' && c.safe.why === 'signal') {
+        this.updateConv(from, { safe: { ...c.safe, status: 'active', why: undefined, last: fix } })
+        return this.sys(from, H.signalBack)
+      }
+      return this.updateConv(from, { safe: { ...c.safe, last: fix } })
+    }
     this.updateConv(from, { safe: { ...c.safe, status: 'sos', last: fix } })
     this.sys(from, S.sosGuard)
+  }
+
+  /** Il mio appuntamento o rientro: promemoria, posizione periodica, "Tutto ok?" senza risposta. */
+  private mySafeTick(key: string, s: SafeDate, now: number) {
+    if (!s.reminded && now > s.until - 10 * 60_000) this.patchMySafe(key, { ...s, reminded: true })
+    if (s.mode === 'home' && s.asked && now - s.asked > HOME_ASK_MS) {
+      void this.safeSos() // nessuna risposta dopo la sosta: aiuto automatico
+      return
+    }
+    if (now - this.safeFixAt > (s.mode === 'home' ? HOME_FIX_MS : 5 * 60_000)) void this.sendSafeFix(key, false)
   }
 
   private safeTick() {
     const now = Date.now()
     const l = this.state.safeLink
-    if (l && l.safe.status === 'active') {
-      if (!l.safe.reminded && now > l.safe.until - 10 * 60_000) this.patchMySafe(l.gpk, { ...l.safe, reminded: true })
-      if (now - this.safeFixAt > 5 * 60_000) void this.sendSafeFix(l.gpk, false)
-    }
+    if (l && l.safe.status === 'active') this.mySafeTick(l.gpk, l.safe, now)
     for (const c of Object.values(this.state.convs)) {
       const s = c.safe
       if (!s || s.status !== 'active') continue
       if (s.role === 'guard' && now > s.until) {
         // Nessun "tutto ok" entro l'orario: avviso.
-        this.updateConv(c.pubkey, { safe: { ...s, status: 'late' } })
-        this.sys(c.pubkey, tr().safe.lateGuard(c.profile.nick))
+        this.updateConv(c.pubkey, { safe: { ...s, status: 'late', why: 'time' } })
+        this.sys(c.pubkey, s.mode === 'home' ? tr().home.lateGuard(c.profile.nick) : tr().safe.lateGuard(c.profile.nick))
+      } else if (s.role === 'guard' && s.mode === 'home' && !s.nearbyHelp && now - (s.last?.at ?? s.startedAt) > HOME_SIGNAL_ALARM_MS) {
+        // Rientro: da troppo tempo non arrivano posizioni (telefono spento, scarico, senza rete).
+        this.updateConv(c.pubkey, { safe: { ...s, status: 'late', why: 'signal' } })
+        this.sys(c.pubkey, tr().home.signalGuard(c.profile.nick))
       } else if (s.role === 'me') {
-        if (!s.reminded && now > s.until - 10 * 60_000) this.updateConv(c.pubkey, { safe: { ...s, reminded: true } })
-        if (now - this.safeFixAt > 5 * 60_000) void this.sendSafeFix(c.pubkey, false)
+        this.mySafeTick(c.pubkey, s, now)
       }
     }
   }

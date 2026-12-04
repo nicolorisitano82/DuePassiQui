@@ -264,3 +264,10 @@ export const TRIP_AHEAD_DAYS = 180
 export const TRIP_SEE_KM = 25
 /** Capsule del tempo: si aprono fino a un anno dopo. */
 export const CAPSULE_MAX_DAYS = 365
+
+/** Rientro sicuro: ogni quanto si manda la posizione, quando una sosta è "lunga", quando manca il segnale. */
+export const HOME_FIX_MS = 30_000
+export const HOME_STILL_MS = 4 * 60_000
+export const HOME_ASK_MS = 60_000
+export const HOME_QUIET_MS = 2 * 60_000
+export const HOME_SIGNAL_ALARM_MS = 8 * 60_000

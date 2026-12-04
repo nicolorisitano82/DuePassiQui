@@ -191,7 +191,8 @@ export type Payload =
   | { t: 'rl-k'; keep: boolean } // dopo i 5 minuti: continuo / chiudo
   // Appuntamento sicuro (a un contatto fidato): inizio/proroga (on), fine con "tutto ok" (ok),
   // posizione periodica, richiesta d'aiuto. Il controllo della scadenza lo fa chi riceve.
-  | { t: 'safe'; on: boolean; until: number; with: string; ok?: boolean }
+  | { t: 'safe'; on: boolean; until: number; with: string; ok?: boolean; m?: 'home'; arr?: boolean } // m: rientro sicuro; arr: arrivato
+  | { t: 'help'; lat: number; lon: number; acc: number; at: number } // chiede aiuto a chi ha conosciuto di persona ed è vicino
   | { t: 'safe-u'; lat: number; lon: number; acc: number; at: number }
   | { t: 'safe-sos'; lat: number; lon: number; acc: number; at: number }
   | { t: 'ack'; mid: string } // messaggio ricevuto
@@ -375,10 +376,11 @@ export function decodePayload(content: string): Payload | null {
     case 'safe': {
       if (typeof c.on !== 'boolean' || !isNum(c.until) || typeof c.with !== 'string') return null
       const w = cleanNick(c.with)
-      return { t: 'safe', on: c.on, until: c.until, with: w || '—', ...(c.ok === true ? { ok: true } : {}) }
+      return { t: 'safe', on: c.on, until: c.until, with: w || '—', ...(c.ok === true ? { ok: true } : {}), ...(c.m === 'home' ? { m: 'home' as const } : {}), ...(c.arr === true ? { arr: true } : {}) }
     }
     case 'safe-u':
     case 'safe-sos':
+    case 'help':
       if (!isNum(c.lat) || !isNum(c.lon) || !isNum(c.acc) || !isNum(c.at)) return null
       if (Math.abs(c.lat) > 90 || Math.abs(c.lon) > 180) return null
       return { t: c.t, lat: c.lat, lon: c.lon, acc: c.acc, at: c.at }
