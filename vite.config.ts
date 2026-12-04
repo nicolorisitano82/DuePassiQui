@@ -13,7 +13,12 @@ export default defineConfig({
       registerType: 'prompt',
       includeAssets: ['icon.svg'],
       // Tocco sulle notifiche locali: apre la chat giusta (public/notify-sw.js).
-      workbox: { importScripts: ['notify-sw.js'] },
+      workbox: {
+        importScripts: ['notify-sw.js'],
+        // L'app risponde solo alle pagine: file come sitemap.xml, robots.txt o config.json aperti
+        // nel browser vanno sempre al server (altrimenti si vedrebbe l'app al loro posto).
+        navigateFallbackDenylist: [/\.(xml|txt|json|webmanifest|js|css|png|jpe?g|svg|ico|zip)$/i],
+      },
       manifest: {
         name: 'DuePassiQui',
         short_name: 'DuePassiQui',
