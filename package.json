@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "license": "GPL-3.0-or-later",
+  "engines": { "node": "22.12.0" },
   "repository": {
     "type": "git",
     "url": "https://github.com/nicolorisitano82/DuePassiQui.git"
@@ -14,7 +15,8 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "cities": "node scripts/cities.mjs",
-    "release": "node scripts/cities.mjs && npm run build && rm -rf release && mkdir -p release && cp dist/.htaccess release/htaccess && cp dist/.htaccess dist/htaccess && cd dist && zip -qr -X ../release/duepassiqui-altervista.zip . -x '*.DS_Store' -x '.htaccess' && rm htaccess",
+    "release": "node scripts/cities.mjs && npm run build && rm -rf release && mkdir -p release && cp dist/.htaccess release/htaccess && cp dist/.htaccess dist/htaccess && cd dist && zip -qr -X ../release/duepassiqui-altervista.zip . -x '*.DS_Store' -x '.htaccess' && rm htaccess && cd .. && node scripts/checksums.mjs",
+    "verify": "node scripts/verify.mjs",
     "og-image": "'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --window-size=1200,630 --screenshot=design/og-image.png \"file://$PWD/design/og-image.html\" && sips -s format jpeg -s formatOptions 88 design/og-image.png --out public/og-image.jpg >/dev/null && rm design/og-image.png"
   },
   "dependencies": {

@@ -63,6 +63,12 @@ npm install
 npm run dev</pre>
       <p>It opens at <code>http://localhost:5173</code>. <code>npm run build</code> produces the static site in <code>dist/</code>, ready for any static host or IPFS.</p>
 
+      <h2>Check that the site is this code</h2>
+      <p>The build is <strong>reproducible</strong>: the same code always produces byte-identical files. For each version GitHub rebuilds the site and publishes the SHA-256 of every file. With Node installed you can check the live site matches:</p>
+      <pre>npm run verify -- https://duepassiqui.altervista.org \
+  https://github.com/nicolorisitano82/DuePassiQui/releases/latest/download/checksums.txt</pre>
+      <p>If even one file differs, the script says so. Only <code>config.json</code> and <code>.htaccess</code> are excluded, since the site owner edits them on the server.</p>
+
       <h2>Contributing</h2>
       <p>Issues and pull requests are welcome on GitHub. One requirement is not negotiable: everything stays decentralized, with no app servers, no media servers and no TURN.</p>
 

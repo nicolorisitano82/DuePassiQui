@@ -63,6 +63,12 @@ npm install
 npm run dev</pre>
       <p>Si apre su <code>http://localhost:5173</code>. Con <code>npm run build</code> ottieni il sito statico nella cartella <code>dist/</code>, pubblicabile su qualunque hosting statico o su IPFS.</p>
 
+      <h2>Verifica che il sito sia questo codice</h2>
+      <p>La build è <strong>riproducibile</strong>: dallo stesso codice escono sempre gli stessi identici file. A ogni versione GitHub ricompila il sito e pubblica l’impronta (SHA-256) di ogni file. Con Node installato puoi controllare che il sito online corrisponda:</p>
+      <pre>npm run verify -- https://duepassiqui.altervista.org \
+  https://github.com/nicolorisitano82/DuePassiQui/releases/latest/download/checksums.txt</pre>
+      <p>Se anche un solo file è diverso, lo script lo dice. Restano esclusi solo <code>config.json</code> e <code>.htaccess</code>, che il gestore del sito modifica sul server.</p>
+
       <h2>Contribuire</h2>
       <p>Segnalazioni e proposte sono benvenute su GitHub, come <em>issue</em> o <em>pull request</em>. Un solo requisito non si discute: tutto resta decentralizzato, senza server dell’app, senza server multimediali e senza TURN.</p>
 

@@ -3,9 +3,19 @@
 // pagine quasi uguali per città diverse sarebbero penalizzate dai motori di ricerca.
 // Uso: node scripts/cities.mjs (lo esegue anche `npm run release`).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execSync } from 'node:child_process'
 
 const SITE = 'https://duepassiqui.altervista.org'
-const TODAY = new Date().toISOString().slice(0, 10)
+// Data della sitemap: quella dell'ultimo commit, non di oggi, così la build è identica ovunque e
+// in qualunque giorno (build verificabile). SOURCE_DATE la può fissare a mano.
+const TODAY = (() => {
+  if (process.env.SOURCE_DATE) return process.env.SOURCE_DATE
+  try {
+    return execSync('git log -1 --format=%cs', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || new Date().toISOString().slice(0, 10)
+  } catch {
+    return new Date().toISOString().slice(0, 10)
+  }
+})()
 
 const CITIES = [
   {
