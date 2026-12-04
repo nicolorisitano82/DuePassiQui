@@ -40,6 +40,26 @@ export type CallState = {
   /** Qualità del video inviato, regolata sulla connessione (vedi adapt.ts). */
   quality?: VideoQuality
   kbps?: number
+  /** Sto condividendo lo schermo. */
+  screen?: boolean
+  /** L'altra persona sta condividendo lo schermo. */
+  remoteScreen?: boolean
+}
+
+/** Condivisione schermo: c'è sui computer; i browser di telefono di solito non la offrono. */
+export const canShareScreen = () => typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia
+
+/** Schermo da condividere: nitido più che fluido (testo leggibile). */
+export async function getScreenTrack(): Promise<MediaStreamTrack> {
+  const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } }, audio: false })
+  const track = s.getVideoTracks()[0]
+  if (!track) throw new Error('no screen')
+  try {
+    track.contentHint = 'detail'
+  } catch {
+    /* non supportato */
+  }
+  return track
 }
 
 type Send = (to: string, p: Payload) => Promise<boolean>
@@ -79,6 +99,7 @@ export class Calls {
   private closeTimer: ReturnType<typeof setTimeout> | undefined
   private send: Send
   private stunList: () => string[]
+  private screenTrack: MediaStreamTrack | null = null
 
   constructor(send: Send, stunList: () => string[]) {
     this.send = send
@@ -110,8 +131,9 @@ export class Calls {
       })
     }
     pc.ontrack = (e) => {
-      const remote = e.streams[0] ?? new MediaStream([e.track])
-      this.set({ remote })
+      // Audio e video (o schermo) possono arrivare come tracce separate: un unico flusso.
+      const prev = this.state?.remote?.getTracks().filter((t) => t.kind !== e.track.kind) ?? []
+      this.set({ remote: new MediaStream([...prev, e.track]) })
     }
     pc.onconnectionstatechange = () => {
       const s = pc.connectionState
@@ -141,6 +163,8 @@ export class Calls {
   private cleanup() {
     clearTimeout(this.timer)
     this.state?.local?.getTracks().forEach((t) => t.stop())
+    this.screenTrack?.stop()
+    this.screenTrack = null
     this.adapter?.stop()
     this.adapter = null
     this.pc?.close()
@@ -152,9 +176,28 @@ export class Calls {
   private fail(reason: CallState['reason'], error?: string) {
     const st = this.state
     if (!st || st.phase === 'ended' || st.phase === 'failed') return
+    // Il collegamento diretto non riesce: si passa da soli a STUN, senza chiedere nulla.
+    if (reason === 'unreachable' && !st.stun && st.phase === 'connecting') return this.autoStun()
     void this.send(st.peer, { t: 'call-end', cid: st.cid, reason: 'failed' })
     this.cleanup()
     this.set({ phase: 'failed', reason, error, local: undefined, remote: undefined })
+  }
+
+  /**
+   * Passaggio automatico a STUN. Chi chiama rifà la chiamata con STUN indicando quella fallita
+   * (`re`); chi risponde aspetta quel nuovo tentativo e lo accetta da solo.
+   */
+  private autoStun() {
+    const st = this.state
+    if (!st) return
+    this.cleanup()
+    this.set({ stun: true, phase: 'connecting', local: undefined, remote: undefined, remoteScreen: false, screen: false })
+    if (st.dir === 'out') return void this.start(st.peer, st.video, true, st.cid)
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      const cur = this.state
+      if (cur?.cid === st.cid && cur.phase === 'connecting') this.fail('unreachable')
+    }, CALL_CONNECT_MS)
   }
 
   private finish(reason: CallEndReason) {
@@ -168,12 +211,13 @@ export class Calls {
   // --- azioni ---
 
   /** Chiama. `stun` = false: solo connessione diretta (predefinito). */
-  async start(peer: string, video: boolean, stun = false) {
-    if (this.busy) return
+  async start(peer: string, video: boolean, stun = false, re?: string) {
+    if (this.busy && !re) return
     clearTimeout(this.closeTimer)
     const cid = randomHex(8)
+    const keep = re ? { muted: this.state?.muted ?? false, camOff: this.state?.camOff ?? false } : { muted: false, camOff: false }
     this.state = null
-    this.set({ cid, peer, video, dir: 'out', stun, phase: 'outgoing', muted: false, camOff: false, facing: 'user' })
+    this.set({ cid, peer, video, dir: 'out', stun, phase: re ? 'connecting' : 'outgoing', facing: 'user', ...keep })
     let local: MediaStream
     try {
       local = await getMedia(video, 'user')
@@ -183,14 +227,18 @@ export class Calls {
       return
     }
     if (this.getState()?.cid !== cid) return local.getTracks().forEach((t) => t.stop())
+    this.applyMute(local)
     this.set({ local })
     const pc = this.createPc(stun)
     local.getTracks().forEach((t) => pc.addTrack(t, local))
+    // Chiamata solo voce: un canale video vuoto fin dall'inizio, per poter condividere lo schermo senza rinegoziare.
+    if (!video) pc.addTransceiver('video', { direction: 'sendrecv' })
     await pc.setLocalDescription(await pc.createOffer())
     const sdp = await gather(pc, stun ? CALL_GATHER_STUN_MS : CALL_GATHER_MS)
     if (this.getState()?.cid !== cid) return
-    const ok = await this.send(peer, { t: 'call', cid, video, stun, sdp })
+    const ok = await this.send(peer, { t: 'call', cid, video, stun, sdp, ...(re ? { re } : {}) })
     if (!ok) return this.fail('unreachable')
+    if (re) return this.armConnectTimeout() // l'altra persona aveva già risposto: niente squillo
     clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       const cur = this.getState()
@@ -216,10 +264,13 @@ export class Calls {
       return
     }
     if (this.getState()?.cid !== cid) return local.getTracks().forEach((t) => t.stop())
+    this.applyMute(local)
     this.set({ local })
     const pc = this.createPc(stun)
     await pc.setRemoteDescription({ type: 'offer', sdp: this.offerSdp })
     local.getTracks().forEach((t) => pc.addTrack(t, local))
+    // Canale video vuoto di una chiamata solo voce: lo si apre anche in uscita (schermo).
+    for (const t of pc.getTransceivers()) if (t.receiver.track.kind === 'video' && !t.sender.track) t.direction = 'sendrecv'
     await pc.setLocalDescription(await pc.createAnswer())
     const sdp = await gather(pc, stun ? CALL_GATHER_STUN_MS : CALL_GATHER_MS)
     if (this.getState()?.cid !== cid) return
@@ -271,6 +322,56 @@ export class Calls {
     this.set({ camOff })
   }
 
+  /** Microfono e fotocamera come li aveva lasciati la persona (anche dopo il passaggio a STUN). */
+  private applyMute(local: MediaStream) {
+    const st = this.state
+    local.getAudioTracks().forEach((t) => (t.enabled = !st?.muted))
+    local.getVideoTracks().forEach((t) => (t.enabled = !st?.camOff))
+  }
+
+  private videoSender() {
+    return this.pc?.getTransceivers().find((t) => t.receiver.track.kind === 'video' && t.currentDirection !== 'recvonly' && t.currentDirection !== 'inactive')?.sender
+  }
+
+  /** La condivisione schermo è possibile in questa chiamata (serve un canale video in uscita). */
+  get screenAvailable() {
+    return canShareScreen() && this.state?.phase === 'active' && !!this.videoSender()
+  }
+
+  /** Condivido lo schermo al posto della fotocamera (o del nulla, in una chiamata solo voce). */
+  async startScreen() {
+    const st = this.state
+    const sender = this.videoSender()
+    if (!st || st.phase !== 'active' || st.screen || !sender) return
+    let track: MediaStreamTrack
+    try {
+      track = await getScreenTrack()
+    } catch {
+      return // annullato o non consentito
+    }
+    const cur = this.state
+    if (!cur || cur.cid !== st.cid || cur.phase !== 'active') return track.stop()
+    await sender.replaceTrack(track).catch(() => {})
+    this.screenTrack = track
+    track.onended = () => this.stopScreen() // "Interrompi condivisione" del browser
+    this.adapter?.reapply()
+    this.set({ screen: true })
+    void this.send(cur.peer, { t: 'call-scr', cid: cur.cid, on: true })
+  }
+
+  async stopScreen() {
+    const st = this.state
+    if (!st?.screen) return
+    const track = this.screenTrack
+    this.screenTrack = null
+    const cam = st.local?.getVideoTracks()[0] ?? null
+    await this.videoSender()?.replaceTrack(cam).catch(() => {})
+    track?.stop()
+    this.adapter?.reapply()
+    this.set({ screen: false })
+    void this.send(st.peer, { t: 'call-scr', cid: st.cid, on: false })
+  }
+
   /** Fotocamera anteriore / posteriore. */
   async flipCamera() {
     const st = this.state
@@ -279,8 +380,7 @@ export class Calls {
     try {
       const fresh = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing } })
       const track = fresh.getVideoTracks()[0]
-      const sender = this.pc.getSenders().find((s) => s.track?.kind === 'video')
-      await sender?.replaceTrack(track)
+      if (!this.screenTrack) await this.videoSender()?.replaceTrack(track)
       st.local.getVideoTracks().forEach((t) => {
         st.local!.removeTrack(t)
         t.stop()
@@ -308,7 +408,8 @@ export class Calls {
       const track = await freshTrack(media, id, st.facing)
       const cur = this.state
       if (!cur?.local || cur.cid !== st.cid || !this.pc) return track.stop()
-      await this.pc.getSenders().find((s) => s.track?.kind === media)?.replaceTrack(track)
+      if (media === 'audio') await this.pc.getSenders().find((s) => s.track?.kind === 'audio')?.replaceTrack(track)
+      else if (!this.screenTrack) await this.videoSender()?.replaceTrack(track)
       const old = media === 'audio' ? cur.local.getAudioTracks() : cur.local.getVideoTracks()
       old.forEach((t) => (cur.local!.removeTrack(t), t.stop()))
       track.enabled = media === 'audio' ? !cur.muted : !cur.camOff
@@ -326,8 +427,15 @@ export class Calls {
   }
 
   // --- messaggi in arrivo (solo da chat attive) ---
-  onPayload(from: string, p: Extract<Payload, { t: 'call' | 'call-ans' | 'call-end' }>) {
+  onPayload(from: string, p: Extract<Payload, { t: 'call' | 'call-ans' | 'call-end' | 'call-scr' }>) {
     const st = this.state
+    if (p.t === 'call' && p.re && st && st.cid === p.re && st.peer === from && st.dir === 'in' && st.phase === 'connecting') {
+      // Nuovo tentativo con STUN della chiamata che ho già accettato: si accetta da soli.
+      this.cleanup()
+      this.offerSdp = p.sdp
+      this.set({ cid: p.cid, stun: true, phase: 'incoming', local: undefined, remote: undefined })
+      return void this.accept()
+    }
     if (p.t === 'call') {
       if (this.busy) {
         if (st?.cid !== p.cid) void this.send(from, { t: 'call-end', cid: p.cid, reason: 'busy' })
@@ -350,8 +458,14 @@ export class Calls {
       return
     }
     if (!st || st.cid !== p.cid || st.peer !== from) return
+    if (p.t === 'call-scr') {
+      if (st.phase === 'active' || st.phase === 'connecting') this.set({ remoteScreen: p.on })
+      return
+    }
     if (p.t === 'call-ans') {
-      if (st.dir !== 'out' || st.phase !== 'outgoing' || !this.pc) return
+      // Risposta alla chiamata, o al nuovo tentativo con STUN (già in "connecting").
+      if (st.dir !== 'out' || !this.pc || this.pc.signalingState !== 'have-local-offer') return
+      if (st.phase !== 'outgoing' && st.phase !== 'connecting') return
       this.set({ phase: 'connecting' })
       this.pc
         .setRemoteDescription({ type: 'answer', sdp: p.sdp })
@@ -360,7 +474,9 @@ export class Calls {
       return
     }
     if (p.t === 'call-end') {
-      if (p.reason === 'failed' && st.phase !== 'active') {
+      if (p.reason === 'failed' && st.phase === 'connecting' && !st.stun) {
+        this.autoStun()
+      } else if (p.reason === 'failed' && st.phase !== 'active') {
         this.cleanup()
         this.set({ phase: 'failed', reason: 'unreachable', local: undefined, remote: undefined })
       } else {

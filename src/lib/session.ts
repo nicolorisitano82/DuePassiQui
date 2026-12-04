@@ -1279,7 +1279,7 @@ class Session {
     if (!conv) return
 
     // Chiamate: solo nelle chat attive. Audio e video poi vanno diretti tra i telefoni.
-    if (p.t === 'call' || p.t === 'call-ans' || p.t === 'call-end') {
+    if (p.t === 'call' || p.t === 'call-ans' || p.t === 'call-end' || p.t === 'call-scr') {
       if (conv.status !== 'active') return
       // Già in una chiamata di gruppo: occupato.
       if (p.t === 'call' && this.groupCalls.inCall) return void this.send(from, { t: 'call-end', cid: p.cid, reason: 'busy' })

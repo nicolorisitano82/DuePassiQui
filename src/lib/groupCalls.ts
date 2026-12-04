@@ -1,5 +1,5 @@
 import { CALL_CONNECT_MS, CALL_GATHER_MS, CALL_GATHER_STUN_MS, CALL_RING_MS } from './config'
-import { gather, pickStun } from './calls'
+import { gather, getScreenTrack, pickStun } from './calls'
 import type { Payload } from './protocol'
 import { freshTrack, getUserMediaPreferred, setDevicePref, type DeviceKind } from './media'
 import { VideoAdapter } from './adapt'
@@ -35,6 +35,8 @@ export type Link = {
   stream?: MediaStream
   /** Fotocamera dell'altra persona accesa. */
   cam?: boolean
+  /** L'altra persona condivide lo schermo. */
+  screen?: boolean
 }
 
 export type GroupCallState = {
@@ -51,6 +53,8 @@ export type GroupCallState = {
   muted: boolean
   /** La mia fotocamera è accesa. */
   camOn?: boolean
+  /** Sto condividendo lo schermo. */
+  screenOn?: boolean
   /** Fotocamera spenta da sola perché si è superato il limite di persone per il video. */
   camLimited?: boolean
   minimized: boolean
@@ -90,6 +94,15 @@ export class GroupCalls {
   /** Flusso ricevuto da ciascuno: audio e (se c'è) video insieme. */
   private remote = new Map<string, MediaStream>()
   private camTrack: MediaStreamTrack | null = null
+  private screenTrack: MediaStreamTrack | null = null
+  /** Video in uscita: lo schermo, se lo condivido, altrimenti la fotocamera. */
+  private outVideo() {
+    return this.screenTrack ?? this.camTrack
+  }
+  /** Messaggio "video acceso/spento" per gli altri. */
+  private camMsg(st: GroupCallState): Payload {
+    return { t: 'gc-cam', gid: st.gid, cid: st.cid, on: !!(st.camOn || st.screenOn), ...(st.screenOn ? { scr: true } : {}) }
+  }
   private timers = new Map<string, ReturnType<typeof setTimeout>>()
   private ringTimer: ReturnType<typeof setTimeout> | undefined
   private announceTimer: ReturnType<typeof setInterval> | undefined
@@ -240,10 +253,41 @@ export class GroupCalls {
     cur.local!.getVideoTracks().forEach((t) => cur.local!.removeTrack(t))
     this.camTrack = track
     if (track) cur.local!.addTrack(track)
-    await Promise.all([...this.pcs.values()].map((pc) => this.videoSender(pc)?.replaceTrack(track).catch(() => {})))
-    this.adapters.forEach((a) => a.reapply())
+    if (!this.screenTrack) {
+      await Promise.all([...this.pcs.values()].map((pc) => this.videoSender(pc)?.replaceTrack(track).catch(() => {})))
+      this.adapters.forEach((a) => a.reapply())
+    }
     this.set({ local: new MediaStream(cur.local!.getTracks()), camOn: on, camLimited: false })
-    for (const pk of cur.present) void this.d.send(pk, { t: 'gc-cam', gid: cur.gid, cid: cur.cid, on })
+    const msg = this.camMsg(this.state!)
+    for (const pk of cur.present) void this.d.send(pk, msg)
+  }
+
+  /** Condivido lo schermo con tutti, al posto della fotocamera, senza rinegoziare. */
+  async setScreen(on: boolean) {
+    const st = this.state
+    if (!st?.local || st.phase !== 'joined' || !!st.screenOn === on) return
+    if (on && this.count() > GROUP_VIDEO_MAX) return
+    let track: MediaStreamTrack | null = null
+    if (on) {
+      try {
+        track = await getScreenTrack()
+      } catch {
+        return // annullato o non consentito
+      }
+      const cur = this.state
+      if (!cur || cur.cid !== st.cid || cur.phase !== 'joined') return track.stop()
+      track.onended = () => void this.setScreen(false) // "Interrompi condivisione" del browser
+    }
+    const old = this.screenTrack
+    this.screenTrack = track
+    const out = this.outVideo()
+    await Promise.all([...this.pcs.values()].map((pc) => this.videoSender(pc)?.replaceTrack(out).catch(() => {})))
+    old?.stop()
+    this.adapters.forEach((a) => a.reapply())
+    this.set({ screenOn: on })
+    const cur = this.state!
+    const msg = this.camMsg(cur)
+    for (const pk of cur.present) void this.d.send(pk, msg)
   }
 
   private videoSender(pc: RTCPeerConnection) {
@@ -264,15 +308,29 @@ export class GroupCalls {
   retryWithStun() {
     const st = this.state
     if (!st || st.phase !== 'joined') return
-    for (const [pk, l] of Object.entries(st.links)) {
-      if (l.state !== 'failed') continue
-      if (this.iOffer(pk)) void this.offer(pk, true)
-      else {
-        this.setLink(pk, { state: 'connecting', stun: true })
-        this.armTimeout(pk)
-        void this.d.send(pk, { t: 'gc-in', gid: st.gid, cid: st.cid, stun: true })
-      }
+    for (const [pk, l] of Object.entries(st.links)) if (l.state === 'failed') this.stunPair(pk)
+  }
+
+  private stunPair(pk: string) {
+    const st = this.state
+    if (!st || st.phase !== 'joined') return
+    if (this.iOffer(pk)) void this.offer(pk, true)
+    else {
+      this.setLink(pk, { state: 'connecting', stun: true, stream: undefined })
+      this.armTimeout(pk)
+      void this.d.send(pk, { t: 'gc-in', gid: st.gid, cid: st.cid, stun: true })
     }
+  }
+
+  /**
+   * Una coppia non si collega. Se era il tentativo diretto si passa da soli a STUN (nessun tocco:
+   * lo STUN vede solo gli indirizzi IP); se fallisce anche quello, la coppia resta "non collegata".
+   */
+  private failLink(pk: string) {
+    const l = this.state?.links[pk]
+    if (l && !l.stun) return this.stunPair(pk)
+    this.setLink(pk, { state: 'failed', stream: undefined })
+    this.meterRemove(pk)
   }
 
   /** Un membro è uscito dal gruppo (o è stato tolto, o bloccato): fuori anche dalla chiamata. */
@@ -307,6 +365,7 @@ export class GroupCalls {
     this.set({ present: [...st.present, pk] })
     // Oltre 4 persone il video si spegne (la banda in uscita non basterebbe).
     if (st.camOn && this.count() > GROUP_VIDEO_MAX) void this.setCamera(false).then(() => this.state && this.set({ camLimited: true }))
+    if (st.screenOn && this.count() > GROUP_VIDEO_MAX) void this.setScreen(false).then(() => this.state && this.set({ camLimited: true }))
     return true
   }
 
@@ -339,7 +398,7 @@ export class GroupCalls {
         if (this.state?.links[pk]?.state === 'connecting') {
           this.pcs.get(pk)?.close()
           this.pcs.delete(pk)
-          this.setLink(pk, { state: 'failed', stream: undefined })
+          this.failLink(pk)
         }
       }, CALL_CONNECT_MS),
     )
@@ -354,7 +413,7 @@ export class GroupCalls {
     const st = this.state!
     const pc = new RTCPeerConnection({ iceServers: stun ? pickStun(this.d.stunList()) : [] })
     st.local?.getAudioTracks().forEach((t) => pc.addTrack(t, st.local!))
-    if (offerer) pc.addTransceiver(this.camTrack ?? 'video', { direction: 'sendrecv', streams: st.local ? [st.local] : [] })
+    if (offerer) pc.addTransceiver(this.outVideo() ?? 'video', { direction: 'sendrecv', streams: st.local ? [st.local] : [] })
     pc.ontrack = (e) => {
       // Audio e video arrivano come tracce separate: si tengono in un unico flusso per persona.
       let stream = this.remote.get(pk)
@@ -383,9 +442,9 @@ export class GroupCalls {
         adapter.start()
         // Chi arriva deve sapere che la mia fotocamera è già accesa.
         const cur = this.state
-        if (cur?.camOn) void this.d.send(pk, { t: 'gc-cam', gid: cur.gid, cid: cur.cid, on: true })
+        if (cur?.camOn || cur?.screenOn) void this.d.send(pk, this.camMsg(cur))
       } else if (s === 'failed') {
-        this.setLink(pk, { state: 'failed', stream: undefined })
+        this.failLink(pk)
         this.meterRemove(pk)
       } else if (s === 'disconnected') {
         clearTimeout(this.timers.get(pk))
@@ -424,7 +483,8 @@ export class GroupCalls {
       const v = pc.getTransceivers().find((t) => t.receiver.track.kind === 'video')
       if (v) {
         v.direction = 'sendrecv'
-        if (this.camTrack) await v.sender.replaceTrack(this.camTrack)
+        const out = this.outVideo()
+        if (out) await v.sender.replaceTrack(out)
         if (st.local) v.sender.setStreams?.(st.local)
       }
       await pc.setLocalDescription(await pc.createAnswer())
@@ -452,6 +512,8 @@ export class GroupCalls {
     this.state?.local?.getTracks().forEach((t) => t.stop())
     this.camTrack?.stop()
     this.camTrack = null
+    this.screenTrack?.stop()
+    this.screenTrack = null
     this.stopMeter()
   }
 
@@ -525,7 +587,8 @@ export class GroupCalls {
         if (isNew) void this.d.send(from, { t: 'gc-in', gid, cid: p.cid, stun: false })
         const link = st.links[from]
         // Nuova coppia, o richiesta di ricollegarsi (es. con STUN): offre chi ha la chiave minore.
-        if (this.iOffer(from) && (isNew || !link || link.state === 'failed' || p.stun)) void this.offer(from, p.stun || !!link?.stun)
+        // Richiesta di STUN: si rifà l'offerta, a meno che non stia già tentando con STUN (passaggio automatico da entrambi i lati).
+        if (this.iOffer(from) && (isNew || !link || link.state === 'failed' || (p.stun && !link.stun))) void this.offer(from, p.stun || !!link?.stun)
         return
       }
       if (st?.gid === gid && st.phase === 'joining') {
@@ -576,7 +639,7 @@ export class GroupCalls {
       return
     }
     if (p.t === 'gc-cam') {
-      if (st.cid === p.cid && st.links[from]) this.setLink(from, { cam: p.on })
+      if (st.cid === p.cid && st.links[from]) this.setLink(from, { cam: p.on, screen: !!p.scr && p.on })
       return
     }
     if (p.t === 'gc-ans') {

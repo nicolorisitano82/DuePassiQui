@@ -4,7 +4,8 @@ import { session } from '../lib/session'
 import { useI18n } from '../i18n'
 import { MeshScene, type MeshPeer } from '../three/MeshScene'
 import { Badge, memberNick, useSession, useTick } from './common'
-import { IconHangup, IconMic, IconMicOff, IconPhone, IconBack, IconSliders, IconVideo, IconVideoOff } from './icons'
+import { IconHangup, IconMic, IconMicOff, IconPhone, IconBack, IconScreen, IconSliders, IconVideo, IconVideoOff } from './icons'
+import { canShareScreen } from '../lib/calls'
 import { DeviceSheet } from './Devices'
 import { applySpeaker, useDevices } from '../lib/media'
 
@@ -31,7 +32,7 @@ function PeerAudio({ stream }: { stream: MediaStream }) {
 }
 
 /** Video di un riquadro (senza audio: l'audio suona dagli elementi <audio>). */
-function TileVideo({ stream, mirror }: { stream: MediaStream; mirror?: boolean }) {
+function TileVideo({ stream, mirror, className = '' }: { stream: MediaStream; mirror?: boolean; className?: string }) {
   const ref = useCallback(
     (el: HTMLVideoElement | null) => {
       if (!el) return
@@ -40,7 +41,7 @@ function TileVideo({ stream, mirror }: { stream: MediaStream; mirror?: boolean }
     },
     [stream],
   )
-  return <video ref={ref} className={mirror ? 'mirror' : ''} autoPlay playsInline muted />
+  return <video ref={ref} className={`${mirror ? 'mirror' : ''} ${className}`} autoPlay playsInline muted />
 }
 
 const fmt = (ms: number) => {
@@ -91,6 +92,8 @@ function GroupCallView({ call }: { call: GroupCallState }) {
   // Griglia video quando almeno una fotocamera è accesa; altrimenti la scena con le sfere.
   const videoOn = !!call.camOn || others.some((pk) => call.links[pk]?.cam && call.links[pk]?.stream?.getVideoTracks().length)
   const canCam = others.length + 1 <= GROUP_VIDEO_MAX
+  // Qualcuno condivide lo schermo: lo si mostra grande, al posto della griglia.
+  const sharer = others.find((pk) => call.links[pk]?.screen && call.links[pk]?.stream?.getVideoTracks().length)
   const peers: MeshPeer[] = others.map((pk) => ({ pk, state: call.links[pk]?.state ?? (call.phase === 'joined' ? 'connecting' : 'waiting') }))
   const connected = peers.filter((p) => p.state === 'connected').length
   const failed = peers.some((p) => p.state === 'failed')
@@ -114,8 +117,14 @@ function GroupCallView({ call }: { call: GroupCallState }) {
         </button>
       )}
       {devices && <DeviceSheet video={false} onPick={(k, id) => void gc.setDevice(k, id)} onClose={() => setDevices(false)} />}
+      {call.screenOn && <div className="call-sharing">{t.call.sharing}</div>}
       <div className="call-top">
-        {videoOn ? (
+        {sharer ? (
+          <div className="gcall-stage">
+            <TileVideo stream={call.links[sharer]!.stream!} className="screen" />
+            <span className="gcall-tile-name">{t.call.screenFrom(nick(sharer))}</span>
+          </div>
+        ) : videoOn ? (
           <div className={`gcall-grid n${Math.min(others.length + 1, 4)}`}>
             {[me, ...others].map((pk) => {
               const link = call.links[pk]
@@ -187,6 +196,17 @@ function GroupCallView({ call }: { call: GroupCallState }) {
             >
               {call.camOn ? <IconVideo size={26} /> : <IconVideoOff size={26} />}
             </button>
+            {canShareScreen() && (
+              <button
+                className={`call-btn soft ${call.screenOn ? 'on' : ''}`}
+                onClick={() => void gc.setScreen(!call.screenOn)}
+                disabled={call.phase !== 'joined' || (!call.screenOn && !canCam)}
+                aria-label={call.screenOn ? t.call.screenStop : t.call.screen}
+                title={!call.screenOn && !canCam ? L.camLimit(GROUP_VIDEO_MAX) : call.screenOn ? t.call.screenStop : t.call.screen}
+              >
+                <IconScreen size={26} />
+              </button>
+            )}
             <button className="call-btn soft" onClick={() => gc.setMinimized(true)} aria-label={L.minimize} title={L.minimize}>
               <IconBack size={26} />
             </button>

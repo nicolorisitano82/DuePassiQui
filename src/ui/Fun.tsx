@@ -132,9 +132,9 @@ export function Spots() {
             )}
             {x.capsule?.open && <p className="capsule-opened small">⏳ {t.capsule.opened(fmtDate(x.capsule.at))}</p>}
             {x.img && (
-              <div className={`spot-img ${x.img.state}`}>
+              <div className={`spot-img nosave ${x.img.state}`} onContextMenu={(e) => e.preventDefault()} onDragStart={(e) => e.preventDefault()}>
                 {x.img.state === 'ready' && x.img.url ? (
-                  <img src={x.img.url} alt={x.text || S.photoAlt} loading="lazy" />
+                  <img src={x.img.url} alt={x.text || S.photoAlt} loading="lazy" draggable={false} />
                 ) : (
                   <span className="muted small">{x.img.state === 'failed' ? S.photoGone : S.photoLoading}</span>
                 )}

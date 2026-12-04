@@ -198,9 +198,10 @@ export type Payload =
   | { t: 'got'; mid: string } // file scaricato: il mittente può cancellarlo dal server
   | { t: 'seen'; mid: string } // contenuto a tempo aperto (e quindi distrutto)
   // Chiamate: audio e video vanno diretti tra i telefoni (WebRTC); qui passano solo offerta e risposta.
-  | { t: 'call'; cid: string; video: boolean; stun: boolean; sdp: string } // offerta di chiamata
+  | { t: 'call'; cid: string; video: boolean; stun: boolean; sdp: string; re?: string } // offerta (re: nuovo tentativo con STUN di quella chiamata)
   | { t: 'call-ans'; cid: string; sdp: string } // risposta
   | { t: 'call-end'; cid: string; reason: CallEndReason } // fine, rifiuto, occupato, errore
+  | { t: 'call-scr'; cid: string; on: boolean } // condivisione schermo iniziata / finita
   // Gruppi: vedi GroupPayload.
   | GroupPayload
 
@@ -229,7 +230,7 @@ export type GroupPayload =
   | { t: 'gc-out'; gid: string; cid: string } // sono uscito dalla chiamata
   | { t: 'gc-offer'; gid: string; cid: string; sdp: string; stun: boolean } // offerta (da chi ha la chiave minore)
   | { t: 'gc-ans'; gid: string; cid: string; sdp: string } // risposta
-  | { t: 'gc-cam'; gid: string; cid: string; on: boolean } // fotocamera accesa / spenta
+  | { t: 'gc-cam'; gid: string; cid: string; on: boolean; scr?: boolean } // video acceso / spento (scr: è lo schermo)
   // Silent disco: chi fa da DJ manda la musica a ognuno, direttamente (WebRTC, solo ricezione).
   | { t: 'gd-on'; gid: string; sid: string; title: string } // c'è una silent disco (titolo del brano)
   | { t: 'gd-off'; gid: string; sid: string } // finita
@@ -397,13 +398,15 @@ export function decodePayload(content: string): Payload | null {
       return isHex64(c.gid) && isMid(c.mid) && typeof c.ok === 'boolean' ? { t: 'g-meet-r', gid: c.gid, mid: c.mid, ok: c.ok } : null
     case 'call':
       if (!isMid(c.cid) || typeof c.video !== 'boolean' || typeof c.stun !== 'boolean' || !isSdp(c.sdp)) return null
-      return { t: 'call', cid: c.cid, video: c.video, stun: c.stun, sdp: c.sdp }
+      return { t: 'call', cid: c.cid, video: c.video, stun: c.stun, sdp: c.sdp, ...(isMid(c.re) ? { re: c.re } : {}) }
     case 'call-ans':
       if (!isMid(c.cid) || !isSdp(c.sdp)) return null
       return { t: 'call-ans', cid: c.cid, sdp: c.sdp }
     case 'call-end':
       if (!isMid(c.cid) || !CALL_END.includes(c.reason as CallEndReason)) return null
       return { t: 'call-end', cid: c.cid, reason: c.reason as CallEndReason }
+    case 'call-scr':
+      return isMid(c.cid) && typeof c.on === 'boolean' ? { t: 'call-scr', cid: c.cid, on: c.on } : null
     case 'g-inv':
     case 'g-mem': {
       if (!isHex64(c.gid) || !isGroupName(c.name) || !isHex64(c.admin)) return null
@@ -437,7 +440,7 @@ export function decodePayload(content: string): Payload | null {
       return { t: 'gc-ans', gid: c.gid, cid: c.cid, sdp: c.sdp }
     case 'gc-cam':
       if (!isHex64(c.gid) || !isMid(c.cid) || typeof c.on !== 'boolean') return null
-      return { t: 'gc-cam', gid: c.gid, cid: c.cid, on: c.on }
+      return { t: 'gc-cam', gid: c.gid, cid: c.cid, on: c.on, ...(c.scr === true ? { scr: true } : {}) }
     case 'gd-on':
       if (!isHex64(c.gid) || !isMid(c.sid) || typeof c.title !== 'string') return null
       return { t: 'gd-on', gid: c.gid, sid: c.sid, title: c.title.replace(/[\p{C}]/gu, '').trim().slice(0, 80) }

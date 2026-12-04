@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useI18n } from '../i18n'
 import { session } from '../lib/session'
-import { DISCO_MAX_LISTENERS } from '../lib/disco'
+import { DISCO_MAX_LISTENERS, canCaptureAudio } from '../lib/disco'
 import { BEAT_MS, PALETTES, lightColor, lightwave } from '../lib/lightwave'
 import type { LightMode } from '../lib/protocol'
 import { memberNick, useSession } from './common'
@@ -32,12 +32,16 @@ export function DiscoBar({ gid }: { gid: string }) {
           <b>{s.title || D.dj}</b>
           <span>{D.listeners(s.listeners.length, DISCO_MAX_LISTENERS)}</span>
         </span>
-        <button className="pill-btn" onClick={() => disco.togglePlay()}>
-          {s.playing ? D.pause : D.play}
-        </button>
-        <button className="pill-btn" onClick={() => disco.next()}>
-          {D.next}
-        </button>
+        {s.source === 'files' && (
+          <>
+            <button className="pill-btn" onClick={() => disco.togglePlay()}>
+              {s.playing ? D.pause : D.play}
+            </button>
+            <button className="pill-btn" onClick={() => disco.next()}>
+              {D.next}
+            </button>
+          </>
+        )}
         <button className="pill-btn sos" onClick={() => disco.stop()}>
           {D.end}
         </button>
@@ -84,11 +88,28 @@ export function DiscoSheet({ gid, onClose }: { gid: string; onClose: () => void 
   const D = useI18n().t.disco
   const ref = useRef<HTMLInputElement>(null)
   const [files, setFiles] = useState<File[]>([])
+  const [err, setErr] = useState('')
+  const capture = async () => {
+    setErr('')
+    const r = await disco.startCapture(gid, D.deviceTitle)
+    if (r === 'ok') onClose()
+    else if (r === 'noaudio') setErr(D.noAudio)
+  }
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet group-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={D.title}>
         <div className="sheet-title">{D.title}</div>
         <p className="muted small">{D.hint(DISCO_MAX_LISTENERS)}</p>
+        {canCaptureAudio() && (
+          <>
+            <button className="pill-btn tinted disco-pick" onClick={() => void capture()}>
+              {D.device}
+            </button>
+            <p className="muted small">{D.deviceHint}</p>
+            {err && <p className="error">{err}</p>}
+            <div className="field-label">{D.orFiles}</div>
+          </>
+        )}
         <input ref={ref} type="file" accept="audio/*" multiple hidden onChange={(e) => setFiles([...(e.target.files ?? [])])} />
         <button className="pill-btn tinted disco-pick" onClick={() => ref.current?.click()}>
           {files.length ? D.picked(files.length) : D.pick}

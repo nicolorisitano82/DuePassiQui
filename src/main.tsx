@@ -9,6 +9,10 @@ import { startNotifications } from './lib/notify'
 import { GuardPage } from './ui/GuardPage'
 import { parseGuardHash } from './lib/guard'
 
+// App in secondo piano: foto e video condivisi vengono sfocati (anteprima del multitasking).
+const markHidden = () => document.documentElement.classList.toggle('app-hidden', document.hidden)
+document.addEventListener('visibilitychange', markHidden)
+
 // Il service worker fissa la versione installata: un aggiornamento del codice
 // non viene applicato in silenzio, ma solo se l'utente lo accetta.
 const updateSW = registerSW({

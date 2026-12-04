@@ -27,6 +27,8 @@ export type DiscoState =
       listeners: string[]
       tracks: string[]
       index: number
+      /** Da dove viene la musica: file scelti, o l'audio del dispositivo (una scheda, un'app, il computer). */
+      source: 'files' | 'device'
     }
   | {
       role: 'listener'
@@ -44,6 +46,9 @@ type Deps = {
   members: (gid: string) => string[]
   stunList: () => string[]
 }
+
+/** Catturare l'audio del dispositivo (scheda del browser o sistema) è possibile sui computer, non sui telefoni. */
+export const canCaptureAudio = () => typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia
 
 const randomHex = (n: number) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, '0')).join('')
 
@@ -119,9 +124,47 @@ export class SilentDisco {
     this.out = dest.stream
     audio.onended = () => this.next()
     const sid = randomHex(8)
-    this.set({ role: 'dj', gid, sid, title: '', playing: false, listeners: [], tracks: files.map((f) => f.name.replace(/\.[^.]+$/, '')), index: 0 })
+    this.set({ role: 'dj', gid, sid, title: '', playing: false, listeners: [], tracks: files.map((f) => f.name.replace(/\.[^.]+$/, '')), index: 0, source: 'files' })
     await this.play(0)
     this.announceTimer = setInterval(() => this.announce(), REANNOUNCE_MS)
+  }
+
+  /**
+   * Musica dall'audio del dispositivo: il browser chiede quale scheda o schermo condividere
+   * (con "Condividi audio"); si tiene solo l'audio, il video viene fermato subito.
+   * Così si può fare il DJ con qualunque cosa suoni sul computer (Spotify, YouTube…).
+   * Restituisce false se annullato o se la scelta non aveva audio.
+   */
+  async startCapture(gid: string, title: string): Promise<'ok' | 'cancel' | 'noaudio'> {
+    if (this.state) return 'cancel'
+    let s: MediaStream
+    try {
+      s = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        // Chrome: propone anche l'audio di sistema e non solo le schede.
+        systemAudio: 'include',
+      } as DisplayMediaStreamOptions)
+    } catch {
+      return 'cancel'
+    }
+    s.getVideoTracks().forEach((t) => t.stop())
+    const audio = s.getAudioTracks()
+    if (!audio.length) return 'noaudio'
+    audio.forEach((t) => {
+      try {
+        t.contentHint = 'music'
+      } catch {
+        /* non supportato */
+      }
+      t.onended = () => this.stop() // "Interrompi condivisione" del browser
+    })
+    this.out = new MediaStream(audio)
+    const sid = randomHex(8)
+    this.set({ role: 'dj', gid, sid, title, playing: true, listeners: [], tracks: [], index: 0, source: 'device' })
+    this.announce()
+    this.announceTimer = setInterval(() => this.announce(), REANNOUNCE_MS)
+    return 'ok'
   }
 
   private async play(index: number) {
@@ -174,6 +217,7 @@ export class SilentDisco {
     if (!s) return
     if (s.role === 'dj') {
       for (const pk of this.d.members(s.gid)) void this.d.send(pk, { t: 'gd-off', gid: s.gid, sid: s.sid })
+      if (s.source === 'device') this.out?.getTracks().forEach((t) => t.stop())
       this.audio?.pause()
       void this.ctx?.close().catch(() => {})
       this.urls.forEach((u) => URL.revokeObjectURL(u))

@@ -1,5 +1,5 @@
 import { useCallback, useState, useSyncExternalStore } from 'react'
-import type { CallState } from '../lib/calls'
+import { canShareScreen, type CallState } from '../lib/calls'
 import { session } from '../lib/session'
 import { useI18n } from '../i18n'
 import { WaitScene } from '../three/WaitScene'
@@ -7,7 +7,7 @@ import { Badge, useSession, useTick } from './common'
 import { DeviceSheet } from './Devices'
 import { applySpeaker, useDevices } from '../lib/media'
 import {
-  IconFlip, IconHangup, IconMic, IconMicOff, IconPhone, IconSliders, IconVideo, IconVideoOff,
+  IconFlip, IconHangup, IconMic, IconMicOff, IconPhone, IconScreen, IconSliders, IconVideo, IconVideoOff,
 } from './icons'
 
 const calls = session.calls
@@ -57,7 +57,8 @@ function CallView({ call }: { call: CallState }) {
   const remoteAudio = useStream<HTMLAudioElement>(call.video ? undefined : call.remote, true)
   const [devices, setDevices] = useState(false)
 
-  const hasRemoteVideo = call.video && !!call.remote?.getVideoTracks().length && call.phase === 'active'
+  // Video dell'altra persona: la fotocamera (videochiamata) o lo schermo che condivide (anche in una chiamata solo voce).
+  const hasRemoteVideo = (call.video || !!call.remoteScreen) && !!call.remote?.getVideoTracks().length && call.phase === 'active'
   const status =
     call.phase === 'outgoing'
       ? L.calling
@@ -87,7 +88,11 @@ function CallView({ call }: { call: CallState }) {
 
   return (
     <div className={`call ${hasRemoteVideo ? 'has-video' : ''}`} role="dialog" aria-label={call.video ? L.video : L.voice}>
-      {hasRemoteVideo && <video ref={remoteVideo} className="call-remote" autoPlay playsInline />}
+      {hasRemoteVideo && (
+        // In una chiamata solo voce l'audio lo suona già l'elemento <audio>: il video resta muto.
+        <video ref={remoteVideo} className={`call-remote ${call.remoteScreen ? 'screen' : ''}`} autoPlay playsInline muted={!call.video} />
+      )}
+      {call.screen && live && <div className="call-sharing">{L.sharing}</div>}
       {!call.video && <audio ref={remoteAudio} autoPlay />}
 
       {call.video && call.local && !call.camOff && call.phase !== 'ended' && call.phase !== 'failed' && (
@@ -165,6 +170,16 @@ function CallView({ call }: { call: CallState }) {
             {call.video && (
               <button className="call-btn soft" onClick={() => void calls.flipCamera()} aria-label={L.flip}>
                 <IconFlip size={26} />
+              </button>
+            )}
+            {call.phase === 'active' && canShareScreen() && calls.screenAvailable && (
+              <button
+                className={`call-btn soft ${call.screen ? 'on' : ''}`}
+                onClick={() => void (call.screen ? calls.stopScreen() : calls.startScreen())}
+                aria-label={call.screen ? L.screenStop : L.screen}
+                title={call.screen ? L.screenStop : L.screen}
+              >
+                <IconScreen size={26} />
               </button>
             )}
             <button className="call-btn end" onClick={() => calls.hangup()} aria-label={L.hangup}>

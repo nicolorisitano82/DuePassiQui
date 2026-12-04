@@ -681,18 +681,35 @@ function MeetBody({ m, pubkey }: { m: Extract<Msg, { kind: 'meet' }>; pubkey: st
 
 const pct = (p?: number) => `${Math.round((p ?? 0) * 100)}%`
 
+/** Foto e video ricevuti: niente menu "Salva", trascinamento, download, picture-in-picture. */
+const noSave = (e: React.SyntheticEvent) => e.preventDefault()
+
 function MediaBody({ m }: { m: MediaMsg }) {
   const { t } = useI18n()
   const L = t.chat
   const mine = m.from === 'me'
   const label = m.media === 'video' ? t.common.video : t.common.photo
   return (
-    <div className="xfer">
+    <div className="xfer nosave" onContextMenu={noSave} onDragStart={noSave}>
       {m.url &&
         (m.media === 'video' ? (
-          <video src={m.url} controls playsInline preload="metadata" className={m.state === 'loading' ? 'dim' : ''} />
+          <video
+            src={m.url}
+            controls
+            playsInline
+            preload="metadata"
+            className={m.state === 'loading' ? 'dim' : ''}
+            disablePictureInPicture
+            disableRemotePlayback
+            controlsList="nodownload noplaybackrate noremoteplayback"
+            onContextMenu={noSave}
+          />
         ) : (
-          <img className={m.state === 'loading' ? 'dim' : ''} src={m.url} alt={L.shared(label)} />
+          <>
+            <img className={m.state === 'loading' ? 'dim' : ''} src={m.url} alt={L.shared(label)} draggable={false} onContextMenu={noSave} />
+            {/* Velo trasparente: il tocco lungo e il tasto destro colpiscono lui, non l'immagine. */}
+            <span className="nosave-veil" aria-hidden />
+          </>
         ))}
       {m.state === 'loading' && (
         <span className="text">
@@ -800,7 +817,7 @@ function TimedViewer({ pubkey, m, onClose }: { pubkey: string; m: MediaMsg; onCl
   const block = (e: React.SyntheticEvent) => e.preventDefault()
 
   return (
-    <div className="viewer" onClick={close} onContextMenu={block}>
+    <div className="viewer nosave" onClick={close} onContextMenu={block} onDragStart={block}>
       <div className="viewer-count">{left}</div>
       {m.url &&
         (m.media === 'video' ? (
@@ -809,6 +826,7 @@ function TimedViewer({ pubkey, m, onClose }: { pubkey: string; m: MediaMsg; onCl
             autoPlay
             playsInline
             disablePictureInPicture
+            disableRemotePlayback
             controlsList="nodownload noplaybackrate noremoteplayback"
             onContextMenu={block}
           />
