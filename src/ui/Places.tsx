@@ -19,7 +19,9 @@ export function RoomView() {
   const [busy, setBusy] = useState(false)
   const endRef = useRef<HTMLDivElement>(null)
   useTick(30_000)
-  useEffect(() => endRef.current?.scrollIntoView({ block: 'nearest' }), [st.room.length])
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [st.room.length])
   const writers = new Set(st.room.map((m) => m.pubkey)).size
 
   const send = async (e: React.FormEvent) => {
