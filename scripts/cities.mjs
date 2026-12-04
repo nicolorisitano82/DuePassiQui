@@ -426,6 +426,8 @@ ${alts.map(([l, h]) => `    <xhtml:link rel="alternate" hreflang="${l}" href="${
     entry('how-it-works.html', '0.8', 'monthly', [['en', 'how-it-works.html'], ['it', 'come-funziona.html']]),
     entry('regole.html', '0.5', 'monthly', [['it', 'regole.html'], ['en', 'rules.html']]),
     entry('rules.html', '0.5', 'monthly', [['en', 'rules.html'], ['it', 'regole.html']]),
+    entry('codice-sorgente.html', '0.4', 'monthly', [['it', 'codice-sorgente.html'], ['en', 'source-code.html']]),
+    entry('source-code.html', '0.4', 'monthly', [['en', 'source-code.html'], ['it', 'codice-sorgente.html']]),
     entry('citta/', '0.7', 'monthly'),
     ...CITIES.map((c) => entry(`citta/${c.slug}.html`, '0.7', 'monthly')),
     entry('universita/', '0.6', 'monthly'),

@@ -41,6 +41,22 @@
     <xhtml:link rel="alternate" hreflang="it" href="https://duepassiqui.altervista.org/regole.html" />
   </url>
   <url>
+    <loc>https://duepassiqui.altervista.org/codice-sorgente.html</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.4</priority>
+    <xhtml:link rel="alternate" hreflang="it" href="https://duepassiqui.altervista.org/codice-sorgente.html" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://duepassiqui.altervista.org/source-code.html" />
+  </url>
+  <url>
+    <loc>https://duepassiqui.altervista.org/source-code.html</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.4</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://duepassiqui.altervista.org/source-code.html" />
+    <xhtml:link rel="alternate" hreflang="it" href="https://duepassiqui.altervista.org/codice-sorgente.html" />
+  </url>
+  <url>
     <loc>https://duepassiqui.altervista.org/citta/</loc>
     <lastmod>2026-12-04</lastmod>
     <changefreq>monthly</changefreq>

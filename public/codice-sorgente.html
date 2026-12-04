@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Codice sorgente di DuePassiQui — open source, GPL-3.0</title>
+    <meta name="description" content="Il codice di DuePassiQui è aperto (GPL-3.0) e pubblicato su GitHub: verifica privacy e cifratura, provalo sul tuo computer, contribuisci." />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://duepassiqui.altervista.org/codice-sorgente.html" />
+    <link rel="alternate" hreflang="it" href="https://duepassiqui.altervista.org/codice-sorgente.html" />
+    <link rel="alternate" hreflang="en" href="https://duepassiqui.altervista.org/source-code.html" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <meta name="theme-color" content="#e2553d" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"DuePassiQui","codeRepository":"https://github.com/nicolorisitano82/DuePassiQui","license":"https://www.gnu.org/licenses/gpl-3.0.html","programmingLanguage":["TypeScript","React"],"runtimePlatform":"Web browser","targetProduct":{"@id":"https://duepassiqui.altervista.org/#app"}}</script>
+    <style>
+      :root { --bg: #f5f5f7; --card: #fff; --text: #1d1d1f; --text-2: #3a3a3c; --muted: #6e6e73; --accent: #e2553d; }
+      @media (prefers-color-scheme: dark) { :root { --bg: #000; --card: #1c1c1e; --text: #f5f5f7; --text-2: #c7c7cc; --muted: #8e8e93; } }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+      header, main, footer { max-width: 720px; margin: 0 auto; padding: 0 20px; }
+      header { display: flex; align-items: center; gap: 10px; padding-top: 22px; }
+      header a { color: var(--text); text-decoration: none; font-weight: 700; font-size: 19px; display: flex; align-items: center; gap: 10px; }
+      header img { width: 32px; height: 32px; }
+      header .lang { margin-left: auto; font-weight: 500; font-size: 15px; color: var(--muted); }
+      h1 { font-size: clamp(30px, 6vw, 42px); line-height: 1.1; letter-spacing: -0.025em; margin: 36px 0 14px; }
+      h2 { font-size: 24px; letter-spacing: -0.015em; margin: 40px 0 10px; }
+      h3 { font-size: 18px; margin: 22px 0 4px; }
+      p, li { color: var(--text-2); }
+      a { color: var(--accent); }
+      .lead { font-size: 19px; }
+      .cta { display: inline-block; margin: 18px 0 8px; padding: 13px 24px; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 600; text-decoration: none; }
+      .card { background: var(--card); border-radius: 20px; padding: 6px 22px 16px; margin: 18px 0; }
+      footer { padding-top: 30px; padding-bottom: 50px; font-size: 14px; color: var(--muted); }
+    </style>
+    <style>.repo { display: flex; align-items: center; gap: 14px; padding: 18px; border-radius: 20px; background: var(--card); text-decoration: none; color: var(--text); margin: 18px 0; } .repo svg { flex: 0 0 auto; } .repo b { display: block; font-size: 18px; color: var(--text); } .repo span { color: var(--muted); font-size: 14px; word-break: break-all; } pre { background: var(--card); border-radius: 14px; padding: 14px 16px; overflow-x: auto; font-size: 14px; }</style>
+  </head>
+  <body>
+    <header>
+      <a href="./"><img src="./icon.svg" alt="" width="32" height="32" />DuePassiQui</a>
+      <a class="lang" href="./source-code.html" hreflang="en">English</a>
+    </header>
+    <main>
+      <h1>Codice sorgente</h1>
+      <p class="lead">DuePassiQui è software libero: il codice è pubblico su GitHub, così chiunque può verificare come funziona davvero.</p>
+      <a class="repo" href="https://github.com/nicolorisitano82/DuePassiQui" rel="noopener">
+        <svg width="40" height="40" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        <span><b>Vai al repository su GitHub</b>github.com/nicolorisitano82/DuePassiQui</span>
+      </a>
+      <h2>Perché il codice è aperto</h2>
+      <ul>
+        <li><strong>Puoi controllare quello che promettiamo.</strong> Che la posizione esca solo come zona di circa 1 km, che le chat siano cifrate sul telefono, che non ci siano server con i tuoi dati: è tutto scritto nel codice, e chiunque può leggerlo.</li>
+        <li><strong>Nessuno lo può chiudere.</strong> DuePassiQui non ha server propri: è un sito statico che parla con relay pubblici del protocollo Nostr. Se questo sito sparisse, chiunque potrebbe pubblicarne una copia.</li>
+        <li><strong>Licenza GPL-3.0-or-later.</strong> Puoi usare, studiare, modificare e ridistribuire il codice, a patto che anche le versioni modificate restino libere con la stessa licenza.</li>
+      </ul>
+
+      <h2>Com’è fatto</h2>
+      <p>Una web app (PWA) in TypeScript e React, con three.js per le animazioni. Le chat usano Nostr (NIP-17, cifratura NIP-44), foto e video viaggiano cifrati su server Blossom, le chiamate sono WebRTC dirette da telefono a telefono. Il file <code>README.md</code> del progetto spiega ogni meccanismo nel dettaglio, compresi i limiti.</p>
+
+      <h2>Provalo sul tuo computer</h2>
+      <pre>git clone https://github.com/nicolorisitano82/DuePassiQui.git
+cd DuePassiQui
+npm install
+npm run dev</pre>
+      <p>Si apre su <code>http://localhost:5173</code>. Con <code>npm run build</code> ottieni il sito statico nella cartella <code>dist/</code>, pubblicabile su qualunque hosting statico o su IPFS.</p>
+
+      <h2>Contribuire</h2>
+      <p>Segnalazioni e proposte sono benvenute su GitHub, come <em>issue</em> o <em>pull request</em>. Un solo requisito non si discute: tutto resta decentralizzato, senza server dell’app, senza server multimediali e senza TURN.</p>
+
+      <a class="cta" href="./">Apri DuePassiQui</a>
+    </main>
+    <footer>DuePassiQui · GPL-3.0-or-later · <a href="./source-code.html" hreflang="en">English</a></footer>
+  </body>
+</html>
