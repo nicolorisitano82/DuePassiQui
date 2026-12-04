@@ -53,7 +53,7 @@ export function InviteSheet({ onClose }: { onClose: () => void }) {
         <>
           <p className="muted small">{I.hint}</p>
           <div className="qr-box">
-            <Qr text={url} size={232} />
+            <Qr text={url} size={300} />
           </div>
           <ShareRow url={url} text={I.shareText} />
           <p className="muted small">{I.temporary}</p>
@@ -105,24 +105,43 @@ export function EventQrSheet({ gid, onClose }: { gid: string; onClose: () => voi
   const E = useI18n().t.event
   const url = session.eventLink(gid)
   const name = st.convs[gid]?.profile.nick ?? ''
+  const ev = st.convs[gid]?.group?.event
+  const end = ev && ev > Date.now() ? new Date(ev).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
   if (!url) return null
   return (
     <Sheet title={E.qr} onClose={onClose}>
       <p className="muted small">{E.scan}</p>
       <div className="qr-box">
-        <Qr text={url} size={232} />
+        <Qr text={url} size={300} />
       </div>
       <ShareRow url={url} text={E.poster(name)} />
       <button className="pill-btn print-btn" onClick={() => window.print()}>
         {E.print}
       </button>
-      {/* Locandina: visibile solo in stampa */}
+      {/* Locandina A4: visibile solo in stampa */}
       <div className="poster" aria-hidden>
-        <img src="./icon.svg" alt="" width="64" height="64" />
-        <h1>{E.poster(name)}</h1>
-        <Qr text={url} size={420} />
-        <p>{E.posterSub}</p>
-        <b>DuePassiQui</b>
+        <div className="poster-top">
+          <div className="poster-brand">
+            <img src="./icon.svg" alt="" width="44" height="44" />
+            DuePassiQui
+          </div>
+          <div className="poster-kicker">{E.posterKicker}</div>
+          <h1>{name}</h1>
+          {end && <div className="poster-time">{E.posterUntil(end)}</div>}
+        </div>
+        <div className="poster-qr">
+          <div className="poster-scan">{E.posterScan}</div>
+          <Qr text={url} size={560} />
+        </div>
+        <ol className="poster-steps">
+          {E.posterSteps.map((s, i) => (
+            <li key={i}>
+              <b>{i + 1}</b>
+              <span>{s}</span>
+            </li>
+          ))}
+        </ol>
+        <p className="poster-foot">{E.posterFoot}</p>
       </div>
     </Sheet>
   )

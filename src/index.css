@@ -1154,7 +1154,7 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 .action-icon.invite { background: linear-gradient(145deg, #30d158, #00c7be); }
 .action-icon.event { background: linear-gradient(145deg, #ff6b4f, #ff2d55); }
 .qr-box { display: grid; place-items: center; padding: 14px; border-radius: 20px; background: #fff; box-shadow: inset 0 0 0 0.5px var(--hair-strong); align-self: center; }
-.qr-box svg { display: block; width: min(232px, 62vw); height: auto; }
+.qr-box svg { display: block; width: min(300px, 74vw); height: auto; }
 .share-row { justify-content: center; margin-top: 4px; }
 .print-btn { align-self: center; }
 .poster { display: none; }
@@ -1170,18 +1170,49 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 .plan-when .timer-row { flex: 1; }
 .plan-when input[type='time'] { width: auto; flex: 0 0 auto; padding: 8px 12px; }
 
-/* Locandina dell'evento: in stampa si vede solo lei */
+/* Locandina dell'evento (A4): in stampa si vede solo lei */
+.poster {
+  flex-direction: column; align-items: center; width: 210mm; height: 297mm; box-sizing: border-box; overflow: hidden;
+  background: #fff; color: #111; text-align: center; font-family: inherit;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact;
+}
+.poster-top {
+  position: relative; width: 100%; padding: 11mm 14mm 28mm; box-sizing: border-box; color: #fff;
+  background:
+    radial-gradient(120% 90% at 85% 0%, rgba(255, 214, 10, 0.55), transparent 55%),
+    radial-gradient(90% 80% at 0% 100%, rgba(191, 90, 242, 0.55), transparent 60%),
+    linear-gradient(140deg, #ff6b4f 0%, #ff2d55 55%, #c2185b 100%);
+}
+.poster-brand { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+.poster-brand img { width: 44px; height: 44px; border-radius: 12px; background: #fff; padding: 3px; box-sizing: border-box; }
+.poster-kicker { margin-top: 7mm; font-size: 20px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; opacity: 0.9; }
+.poster h1 {
+  margin: 3mm 0 0; font-size: 58px; line-height: 1.02; font-weight: 800; letter-spacing: -0.035em;
+  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.poster-time { display: inline-block; margin-top: 5mm; padding: 6px 18px; border-radius: 999px; background: rgba(255, 255, 255, 0.22); font-size: 20px; font-weight: 600; }
+.poster-qr {
+  position: relative; margin-top: -22mm; padding: 7mm; border-radius: 10mm; background: #fff;
+  box-shadow: 0 0 0 1.2mm #ff2d55, 0 6mm 16mm rgba(194, 24, 91, 0.18);
+}
+.poster-qr svg { display: block; width: 136mm; height: 136mm; }
+.poster-scan {
+  position: absolute; top: 0; left: 50%; transform: translate(-50%, -55%); white-space: nowrap;
+  padding: 6px 18px; border-radius: 999px; background: #111; color: #fff; font-size: 17px; font-weight: 700;
+}
+.poster-steps { display: flex; gap: 6mm; justify-content: center; list-style: none; margin: 9mm 0 0; padding: 0 12mm; }
+.poster-steps li { display: flex; flex-direction: column; align-items: center; gap: 7px; width: 52mm; font-size: 19px; font-weight: 600; line-height: 1.25; color: #222; }
+.poster-steps b {
+  display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; font-size: 20px; color: #fff;
+  background: linear-gradient(140deg, #ff6b4f, #ff2d55);
+}
+.poster-foot { margin: auto 0 9mm; font-size: 15px; color: #6e6e73; }
 @media print {
+  @page { size: A4; margin: 0; }
+  html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
   body * { visibility: hidden !important; }
   .poster, .poster * { visibility: visible !important; }
-  .poster {
-    display: flex !important; position: fixed; inset: 0; flex-direction: column; align-items: center; justify-content: center;
-    gap: 18px; background: #fff; color: #111; text-align: center; padding: 40px;
-  }
-  .poster h1 { font-size: 40px; margin: 0; }
-  .poster p { font-size: 20px; max-width: 520px; }
-  .poster svg { width: 420px; height: 420px; }
-  .poster b { font-size: 22px; }
+  .poster { display: flex !important; position: fixed; top: 0; left: 0; }
 }
 .actions.share-row { justify-content: center; }
 
