@@ -42,7 +42,7 @@ DuePassiQui ("two steps from here") is a Progressive Web App for meeting people 
 npm install
 npm run dev       # http://localhost:5173
 npm run build     # static site in dist/ (any static host or IPFS)
-npm run release   # build + zip for upload
+npm run release   # build + zip for upload; .htaccess is shipped as `htaccess` (no dot): rename it after copying
 ```
 
 Geolocation needs HTTPS (or `localhost`). To test from a phone on your LAN, use an HTTPS tunnel. In development the session is exposed in the console as `window.duepassiqui`.

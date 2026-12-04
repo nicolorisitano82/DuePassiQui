@@ -10,6 +10,7 @@ PWA per incontrare persone vicine (distanza a scelta: 1, 2, 5, 10 o 20 km). Anon
 npm install
 npm run dev      # http://localhost:5173
 npm run build    # sito statico in dist/ (pubblicabile su qualunque hosting statico o IPFS)
+npm run release  # build + zip per Altervista; il .htaccess è incluso come `htaccess` (senza punto): rinominarlo dopo la copia
 ```
 
 La geolocalizzazione richiede HTTPS (o localhost). Per provare da telefono in rete locale serve un tunnel HTTPS.
