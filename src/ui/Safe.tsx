@@ -16,14 +16,27 @@ export function SafeSheet({ withKey, onClose }: { withKey: string; onClose: () =
   const S = t.safe
   const who = st.convs[withKey]?.profile.nick ?? '—'
   const guardians = session.safeGuardians(withKey)
+  const [mode, setMode] = useState<'chat' | 'link'>(guardians.length ? 'chat' : 'link')
   const [guardian, setGuardian] = useState<string | null>(guardians[0]?.pubkey ?? null)
   const [minutes, setMinutes] = useState(120)
+  const [link, setLink] = useState<string | null>(null)
+  if (link) return <LinkReady url={link} who={who} onClose={onClose} />
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet group-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={S.title}>
         <div className="sheet-title">{S.title}</div>
         <p className="muted small">{S.intro(who)}</p>
-        {guardians.length === 0 ? (
+        <div className="timer-row" role="radiogroup" aria-label={S.guardian}>
+          <button role="radio" aria-checked={mode === 'chat'} className={`chip ${mode === 'chat' ? 'on' : ''}`} onClick={() => setMode('chat')}>
+            {S.modeChat}
+          </button>
+          <button role="radio" aria-checked={mode === 'link'} className={`chip ${mode === 'link' ? 'on' : ''}`} onClick={() => setMode('link')}>
+            {S.modeLink}
+          </button>
+        </div>
+        {mode === 'link' ? (
+          <p className="muted small">{S.linkHint}</p>
+        ) : guardians.length === 0 ? (
           <p className="note small">{S.noGuardians}</p>
         ) : (
           <>
@@ -37,25 +50,31 @@ export function SafeSheet({ withKey, onClose }: { withKey: string; onClose: () =
                 </label>
               ))}
             </div>
-            <div className="field-label">{S.duration}</div>
-            <div className="timer-row">
-              {DURATIONS.map((m) => (
-                <button key={m} className={`chip ${minutes === m ? 'on' : ''}`} onClick={() => setMinutes(m)}>
-                  {S.minutes(m)}
-                </button>
-              ))}
-            </div>
-            <p className="muted small">{S.how(hhmm(Date.now() + minutes * 60_000))}</p>
           </>
         )}
+        <div className="field-label">{S.duration}</div>
+        <div className="timer-row">
+          {DURATIONS.map((m) => (
+            <button key={m} className={`chip ${minutes === m ? 'on' : ''}`} onClick={() => setMinutes(m)}>
+              {S.minutes(m)}
+            </button>
+          ))}
+        </div>
+        <p className="muted small">{S.how(hhmm(Date.now() + minutes * 60_000))}</p>
         <div className="actions">
           <button className="ghost" onClick={onClose}>
             {t.common.cancel}
           </button>
           <button
             className="primary"
-            disabled={!guardian}
-            onClick={() => {
+            disabled={mode === 'chat' && !guardian}
+            onClick={async () => {
+              if (mode === 'link') {
+                const url = await session.startSafe('link', who, minutes)
+                if (url) setLink(url)
+                else onClose()
+                return
+              }
               if (guardian) void session.startSafe(guardian, who, minutes)
               onClose()
             }}
@@ -63,6 +82,47 @@ export function SafeSheet({ withKey, onClose }: { withKey: string; onClose: () =
             {S.start}
           </button>
         </div>
+      </div>
+    </div>
+  )
+}
+
+/** Link pronto: condivisione (WhatsApp, SMS…) o copia. */
+function LinkReady({ url, who, onClose }: { url: string; who: string; onClose: () => void }) {
+  const S = useI18n().t.safe
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet group-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={S.title}>
+        <div className="sheet-title">{S.title}</div>
+        <ShareLink url={url} who={who} />
+        <button className="ghost" onClick={onClose}>
+          {useI18n().t.call.close}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function ShareLink({ url, who }: { url: string; who: string }) {
+  const S = useI18n().t.safe
+  const [copied, setCopied] = useState(false)
+  const text = S.shareText(who)
+  return (
+    <div className="safe-link">
+      <p className="small">{S.linkReady}</p>
+      <input readOnly value={url} onFocus={(e) => e.target.select()} />
+      <div className="actions">
+        <button
+          className="pill-btn"
+          onClick={() => void navigator.clipboard?.writeText(`${text} ${url}`).then(() => setCopied(true)).catch(() => {})}
+        >
+          {copied ? S.copied : S.copy}
+        </button>
+        {'share' in navigator && (
+          <button className="pill-btn tinted" onClick={() => void navigator.share({ text, url }).catch(() => {})}>
+            {S.share}
+          </button>
+        )}
       </div>
     </div>
   )
@@ -98,16 +158,18 @@ export function SafeOverlay({ openChat }: { openChat: (key: string) => void }) {
   const st = useSession()
   useTick(5_000)
   const mine = session.mySafeDate()
+  const [showLink, setShowLink] = useState(false)
   const alarm = Object.values(st.convs).find((c) => c.safe?.role === 'guard' && (c.safe.status === 'sos' || c.safe.status === 'late'))
   return (
     <>
-      {mine && <MyBar safe={mine.safe} />}
+      {mine && <MyBar safe={mine.safe} onLink={mine.link ? () => setShowLink(true) : undefined} />}
+      {mine?.link && showLink && <LinkReady url={mine.link} who={mine.safe.withNick} onClose={() => setShowLink(false)} />}
       {alarm?.safe && <Alarm convKey={alarm.pubkey} nick={alarm.profile.nick} safe={alarm.safe} openChat={openChat} />}
     </>
   )
 }
 
-function MyBar({ safe }: { safe: SafeDate }) {
+function MyBar({ safe, onLink }: { safe: SafeDate; onLink?: () => void }) {
   const S = useI18n().t.safe
   // Il contenuto scende sotto la barra invece di finirci sotto.
   useEffect(() => {
@@ -121,6 +183,11 @@ function MyBar({ safe }: { safe: SafeDate }) {
         <IconLock size={13} strokeWidth={2.2} /> {soon ? S.remind : S.bar(hhmm(safe.until))}
       </span>
       <span className="safe-bar-actions">
+        {onLink && (
+          <button className="pill-btn" onClick={onLink}>
+            {S.link}
+          </button>
+        )}
         <button className="pill-btn sos" onClick={() => confirm(S.sosConfirm) && void session.safeSos()}>
           {S.sos}
         </button>

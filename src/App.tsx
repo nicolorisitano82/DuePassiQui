@@ -1,3 +1,4 @@
+import { termsAccepted } from './lib/terms'
 import { SafeOverlay } from './ui/Safe'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { session, type Conv } from './lib/session'
@@ -58,7 +59,8 @@ export default function App() {
 
   // Browser riaperto con una sessione salvata: si riprende da soli, chat comprese.
   useEffect(() => {
-    if (session.hasSaved()) void session.activate()
+    // Ripresa automatica solo se la maggiore età è già confermata su questo dispositivo.
+    if (session.hasSaved() && termsAccepted()) void session.activate()
   }, [])
 
   useEffect(() => {
@@ -266,7 +268,7 @@ function StatusPill() {
     ].join('\n')
     return (
       <span className={`pill ${net.presence.length && net.inbox.length ? 'ok' : 'wait'}`} title={title}>
-        {A.online(net.healthy, net.checked)}
+        {A.online()}
       </span>
     )
   }

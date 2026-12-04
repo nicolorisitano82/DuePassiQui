@@ -83,6 +83,7 @@ import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from 
 import { tr } from '../i18n'
 import { blockedForever, longIdentity, longKey, rememberBlock, rememberMet, saveTicket, trust } from './identity'
 import { mineTicket, validTicket } from './ticket'
+import { hasAccepted } from './terms'
 import { loadFound, openSpot, saveFound, sealSpot, spotCell, spotCellsAround, spotTag, type FoundSpot } from './spots'
 import { beaconSeed } from './beacon'
 import { ROULETTE_CHAT_MS, ROULETTE_DECIDE_MS, ROULETTE_SEEK_MS, roulettePartner, rouletteSlot } from './roulette'
@@ -223,6 +224,8 @@ export type State = {
   roulette: { until: number } | null
   /** Faro acceso dall'altra persona: chiave → fino a quando (ms). */
   beacons: Record<string, number>
+  /** Appuntamento sicuro con un contatto senza app (via link). */
+  safeLink: { gpk: string; url: string; safe: SafeDate } | null
 }
 
 export type SafeFix = { lat: number; lon: number; acc: number; at: number }
@@ -498,6 +501,7 @@ class Session {
       spotAcc: null,
       roulette: null,
       beacons: {},
+      safeLink: null,
     }
   }
 
@@ -649,6 +653,10 @@ class Session {
       this.set({ status: 'error', error: tr().err.needDesc })
       return
     }
+    if (!hasAccepted()) {
+      this.set({ status: 'error', error: tr().err.needAdult })
+      return
+    }
     const epoch = ++this.epoch
     this.set({ status: 'probing', error: null })
     const release = await acquireTabLock()
@@ -665,6 +673,7 @@ class Session {
     this.sk = saved ? fromHex(saved.sk) : long ? long.sk : generateSecretKey()
     this.pk = getPublicKey(this.sk)
     this.prepareTicket(epoch)
+    this.loadSafeLink()
     this.pool = new SimplePool({ enablePing: true, enableReconnect: true })
     this.seen = new Set(saved?.seen ?? [])
     this.leftAt.clear()
@@ -2051,11 +2060,61 @@ class Session {
   // non riceve nulla.
 
   /** Il mio appuntamento in corso: la chat con il contatto fidato e lo stato. */
-  mySafeDate(): { key: string; safe: SafeDate } | null {
+  mySafeDate(): { key: string; safe: SafeDate; link?: string } | null {
     for (const c of Object.values(this.state.convs)) {
       if (c.safe?.role === 'me' && c.safe.status === 'active' && c.status === 'active') return { key: c.pubkey, safe: c.safe }
     }
+    const l = this.state.safeLink
+    if (l && l.safe.status === 'active') return { key: l.gpk, safe: l.safe, link: l.url }
     return null
+  }
+
+  /**
+   * Contatto fidato senza app: un link con una chiave segreta dopo il `#` (il browser non la manda
+   * al server). Chi lo apre ascolta sui relay le buste NIP-17 indirizzate a quella chiave: inizio,
+   * posizione, aiuto, "tutto ok". La chiave resta su questo dispositivo finché l'appuntamento è in corso.
+   */
+  private safeLinkSk: Uint8Array | null = null
+
+  private saveSafeLink() {
+    try {
+      const l = this.state.safeLink
+      if (!l || !this.safeLinkSk || l.safe.status !== 'active') localStorage.removeItem('duepassiqui.safelink')
+      else localStorage.setItem('duepassiqui.safelink', JSON.stringify({ gsk: bytesToHex(this.safeLinkSk), url: l.url, safe: l.safe }))
+    } catch {
+      /* ignora */
+    }
+  }
+
+  private loadSafeLink() {
+    try {
+      const x = JSON.parse(localStorage.getItem('duepassiqui.safelink') ?? 'null')
+      if (!x || typeof x.gsk !== 'string' || !/^[0-9a-f]{64}$/.test(x.gsk) || x.safe?.status !== 'active') return
+      if (x.safe.until < Date.now() - 6 * 3600_000) return localStorage.removeItem('duepassiqui.safelink')
+      this.safeLinkSk = fromHex(x.gsk)
+      this.set({ safeLink: { gpk: getPublicKey(this.safeLinkSk), url: String(x.url), safe: x.safe } })
+    } catch {
+      /* ignora */
+    }
+  }
+
+  /** Aggiorna il mio appuntamento, che sia con una chat o con un link. */
+  private patchMySafe(key: string, safe: SafeDate) {
+    const l = this.state.safeLink
+    if (l && l.gpk === key) {
+      this.set({ safeLink: { ...l, safe } })
+      this.saveSafeLink()
+    } else {
+      this.updateConv(key, { safe })
+    }
+  }
+
+  /** Link per il contatto fidato (senza app). */
+  private makeSafeLink(): { gpk: string; url: string } {
+    this.safeLinkSk = generateSecretKey()
+    const b64url = btoa(String.fromCharCode(...this.safeLinkSk)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const base = location.origin + location.pathname
+    return { gpk: getPublicKey(this.safeLinkSk), url: `${base}#guard=${b64url}.${encodeURIComponent(this.myNick())}` }
   }
 
   /** Chat a due attive che possono fare da contatto fidato (esclusa la persona che incontro). */
@@ -2063,23 +2122,34 @@ class Session {
     return Object.values(this.state.convs).filter((c) => !c.group && c.status === 'active' && !c.roulette && c.pubkey !== except)
   }
 
-  async startSafe(guardian: string, withNick: string, minutes: number) {
-    const c = this.state.convs[guardian]
-    if (!c || c.group || c.status !== 'active' || this.mySafeDate()) return
+  /** guardian: chiave di una chat, oppure 'link' per un contatto senza app. Ritorna il link, se creato. */
+  async startSafe(guardian: string | 'link', withNick: string, minutes: number): Promise<string | null> {
+    if (this.mySafeDate() || !this.pool) return null
     const now = Date.now()
     const until = now + Math.min(6 * 60, Math.max(15, minutes)) * 60_000
     const safe: SafeDate = { role: 'me', until, withNick: cleanNick(withNick) || '—', startedAt: now, status: 'active' }
+    if (guardian === 'link') {
+      const { gpk, url } = this.makeSafeLink()
+      this.set({ safeLink: { gpk, url, safe } })
+      this.saveSafeLink()
+      await this.send(gpk, { t: 'safe', on: true, until, with: safe.withNick })
+      void this.sendSafeFix(gpk, false)
+      return url
+    }
+    const c = this.state.convs[guardian]
+    if (!c || c.group || c.status !== 'active') return null
     this.updateConv(guardian, { safe })
     this.sys(guardian, tr().safe.startedMe(safe.withNick, hhmm(until)))
     if (!(await this.send(guardian, { t: 'safe', on: true, until, with: safe.withNick }))) this.failNotice(guardian)
     void this.sendSafeFix(guardian, false)
+    return null
   }
 
   /** "Tutto ok": finisce l'appuntamento e lo dice al contatto. */
   safeOk() {
     const m = this.mySafeDate()
     if (!m) return
-    this.updateConv(m.key, { safe: { ...m.safe, status: 'ok' } })
+    this.patchMySafe(m.key, { ...m.safe, status: 'ok' })
     this.sys(m.key, tr().safe.okMe)
     void this.send(m.key, { t: 'safe', on: false, until: m.safe.until, with: m.safe.withNick, ok: true })
   }
@@ -2089,7 +2159,7 @@ class Session {
     const m = this.mySafeDate()
     if (!m) return
     const until = Math.max(m.safe.until, Date.now()) + minutes * 60_000
-    this.updateConv(m.key, { safe: { ...m.safe, until, reminded: false } })
+    this.patchMySafe(m.key, { ...m.safe, until, reminded: false })
     void this.send(m.key, { t: 'safe', on: true, until, with: m.safe.withNick })
   }
 
@@ -2151,6 +2221,11 @@ class Session {
 
   private safeTick() {
     const now = Date.now()
+    const l = this.state.safeLink
+    if (l && l.safe.status === 'active') {
+      if (!l.safe.reminded && now > l.safe.until - 10 * 60_000) this.patchMySafe(l.gpk, { ...l.safe, reminded: true })
+      if (now - this.safeFixAt > 5 * 60_000) void this.sendSafeFix(l.gpk, false)
+    }
     for (const c of Object.values(this.state.convs)) {
       const s = c.safe
       if (!s || s.status !== 'active') continue

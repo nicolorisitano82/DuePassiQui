@@ -133,6 +133,9 @@ export function LegalLinks() {
       <a href={t.legal.guideUrl} target="_blank" rel="noopener">
         {t.legal.guide}
       </a>
+      <a href={t.legal.rulesUrl} target="_blank" rel="noopener">
+        {t.legal.rules}
+      </a>
       <a href={SOURCE_URL} target="_blank" rel="noopener noreferrer">
         {t.legal.source}
       </a>

@@ -1122,3 +1122,30 @@ html.has-safe-bar .page { padding-top: 96px; }
 html.has-safe-bar .chat-body { padding-top: 96px; }
 @media (min-width: 560px) { html.has-safe-bar .page, html.has-safe-bar .chat-body { padding-top: 64px; } }
 .show-more { align-self: center; margin: 12px auto 4px; }
+/* Regole in breve e conferma 18+ */
+.rules-box { margin-top: 18px; padding: 14px 16px; border-radius: var(--r-md); background: var(--surface-2); }
+.rules-box ul { margin: 6px 0 8px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--text-2); }
+.rules-box .field-label { padding: 0; }
+.adult-check { margin-top: 14px; }
+/* Link per il contatto fidato */
+.safe-link input { font-size: 13px; font-family: ui-monospace, 'SF Mono', Menlo, monospace; margin-top: 6px; }
+.safe-link .actions { justify-content: flex-start; margin-top: 10px; }
+
+/* Pagina del contatto fidato (senza app) */
+.guard-page { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; padding: calc(env(safe-area-inset-top) + 18px) 16px 24px; background: var(--bg); }
+.guard-page.sos, .guard-page.late { background: color-mix(in srgb, var(--danger) 18%, var(--bg)); }
+.guard-head { display: flex; align-items: center; gap: 9px; font-size: 17px; margin-bottom: 22px; }
+.guard-card { width: min(460px, 100%); background: var(--surface); border-radius: 28px; padding: 28px 22px 22px; text-align: center; box-shadow: var(--shadow-2); display: flex; flex-direction: column; gap: 10px; }
+.guard-card h1 { font-size: 24px; letter-spacing: -0.02em; line-height: 1.2; }
+.guard-icon { width: 64px; height: 64px; margin: 0 auto 4px; border-radius: 50%; display: grid; place-items: center; font-size: 30px; font-weight: 800; color: #fff; background: var(--ok); }
+.guard-icon.wait { background: var(--surface-3); color: var(--text-2); }
+.guard-icon.active { background: linear-gradient(145deg, #30d158, #0a84ff); }
+.guard-icon.sos, .guard-icon.late { background: var(--danger); box-shadow: 0 0 0 10px var(--danger-soft); animation: breathe 1.3s ease-in-out infinite; }
+.guard-until { font-size: 17px; font-weight: 600; }
+.guard-alarm-hint { font-size: 15px; color: var(--danger); font-weight: 600; }
+.guard-fix { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 6px; padding: 14px; border-radius: 18px; background: var(--surface-2); }
+.guard-map { display: inline-flex; align-items: center; min-height: 44px; padding: 0 22px; border-radius: 999px; background: var(--ink); color: var(--ink-text); font-weight: 600; text-decoration: none; }
+.guard-page.sos .guard-map, .guard-page.late .guard-map { background: var(--danger); color: #fff; }
+.guard-notes { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 8px; }
+.guard-btn { min-height: 40px; padding: 0 18px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.guard-foot { max-width: 460px; text-align: center; margin-top: 18px; }

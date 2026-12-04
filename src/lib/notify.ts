@@ -193,6 +193,15 @@ export function startNotifications() {
         void show(S.title, S.remind, c.pubkey, `safe-${c.pubkey}`, true)
       }
     }
+    // Appuntamento con un contatto via link: stesso promemoria.
+    const l = session.getState().safeLink
+    if (l?.safe.status === 'active' && l.safe.reminded) {
+      const key = `link:${l.safe.startedAt}:${l.safe.until}`
+      if (!safeSeen.has(key)) {
+        safeSeen.add(key)
+        void show(S.title, S.remind, '', 'safe-link', true)
+      }
+    }
   })
 
   let ringing: string | null = null

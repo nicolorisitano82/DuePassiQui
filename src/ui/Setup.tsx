@@ -6,6 +6,7 @@ import { useI18n } from '../i18n'
 import { LangPicker, RadiusPicker, useSession } from './common'
 import { LegalLinks } from './Profile'
 import { AdBanner } from './site'
+import { acceptTerms, termsAccepted } from '../lib/terms'
 
 export function Setup() {
   const st = useSession()
@@ -15,6 +16,7 @@ export function Setup() {
   const [desc, setDesc] = useState(st.profile.description)
   const [tags, setTags] = useState(st.profile.tags.join(', '))
   const [relays, setRelays] = useState(st.extraRelays.join('\n'))
+  const [adult, setAdult] = useState(termsAccepted())
 
   const tagList = tags.split(',').map((x) => x.trim()).filter(Boolean)
 
@@ -28,6 +30,8 @@ export function Setup() {
   }, [nick, desc, tags, relays])
 
   const start = () => {
+    if (!adult) return
+    acceptTerms()
     session.setProfile({ nick, description: desc, tags: tagList })
     session.setExtraRelays(relays.split('\n'))
     void session.activate()
@@ -88,9 +92,27 @@ export function Setup() {
 
         <p className="muted small">{L.remembered}</p>
 
+        <div className="rules-box">
+          <div className="field-label">{L.rulesTitle}</div>
+          <ul>
+            {L.rules.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+          <a href={L.rulesUrl} target="_blank" rel="noopener" className="link">
+            {L.rulesLink}
+          </a>
+        </div>
+        <label className="toggle adult-check">
+          <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} />
+          <span>
+            <b>{L.adult}</b>
+          </span>
+        </label>
+
         {st.error && <p className="error">{st.error}</p>}
 
-        <button className="primary big" disabled={!desc.trim() || !isValidNick(nick)} onClick={start}>
+        <button className="primary big" disabled={!desc.trim() || !isValidNick(nick) || !adult} onClick={start}>
           {st.savedChats > 0 ? L.resume : L.start}
         </button>
       </section>
