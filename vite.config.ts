@@ -1,6 +1,38 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
+
+/**
+ * Content-Security-Policy, solo nella build: limita da dove possono arrivare script e risorse.
+ * Script solo dal sito e da Iubenda (consenso cookie); niente script scritti nella pagina, niente
+ * plugin. Le connessioni restano aperte a https/wss perché relay e server dei file li sceglie
+ * l'utente o la rete. Il banner pubblicitario è in ad.html, una pagina a parte isolata (sandbox).
+ * È un meta tag perché Altervista ignora le intestazioni del .htaccess (frame-ancestors non vale
+ * nei meta: contro i riquadri c'è public/boot.js).
+ */
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' https://*.iubenda.com",
+  "style-src 'self' 'unsafe-inline' https://*.iubenda.com",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' blob:",
+  "font-src 'self' data: https://*.iubenda.com",
+  "connect-src 'self' https: wss:",
+  "frame-src 'self' https://*.iubenda.com",
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  'upgrade-insecure-requests',
+].join('; ')
+
+const cspPlugin = (): Plugin => ({
+  name: 'duepassiqui-csp',
+  apply: 'build',
+  transformIndexHtml: (html) =>
+    html.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${CSP}" />`),
+})
 
 export default defineConfig({
   // Percorsi relativi: il sito statico funziona anche da IPFS o da sottocartelle.
@@ -9,6 +41,7 @@ export default defineConfig({
   preview: { allowedHosts: ['.trycloudflare.com'] },
   plugins: [
     react(),
+    cspPlugin(),
     VitePWA({
       registerType: 'prompt',
       includeAssets: ['icon.svg'],

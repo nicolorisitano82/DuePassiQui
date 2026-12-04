@@ -378,6 +378,9 @@ const meetFields = (p: { place: string; at: number; lat?: number; lon?: number }
 
 const localId = () => `l${Date.now()}-${msgCounter++}`
 const uniq = (xs: string[]) => [...new Set(xs)]
+/** Buste NIP-17 aperte al secondo, al massimo (vedi onWrap). */
+const WRAP_BUDGET = 40
+const WRAP_QUEUE_MAX = 2_000
 const isGroupPayload = (p: Payload): p is GroupPayload => p.t.startsWith('g-') || p.t.startsWith('gc-')
 
 type Outgoing = {
@@ -852,6 +855,9 @@ class Session {
     this.repQueue.clear()
     clearTimeout(this.peersTimer)
     this.peersTimer = undefined
+    clearTimeout(this.wrapTimer)
+    this.wrapTimer = undefined
+    this.wrapQueue = []
     this.peersBuf = null
     this.ticket = undefined
     this.spotSub?.close()
@@ -1103,7 +1109,41 @@ class Session {
     )
   }
 
+  /**
+   * Freno contro le inondazioni: aprire una busta costa calcolo (decifratura), e chiunque conosca
+   * la mia chiave può mandarne. Si aprono al massimo WRAP_BUDGET buste al secondo; le altre
+   * aspettano in coda (riaprendo l'app i relay ne consegnano molte insieme, e sono legittime).
+   * Oltre WRAP_QUEUE_MAX in attesa si scartano: è un'inondazione.
+   */
+  private wrapTimes: number[] = []
+  private wrapQueue: NostrEvent[] = []
+  private wrapTimer: ReturnType<typeof setTimeout> | undefined
+
   private onWrap(wrap: NostrEvent) {
+    if (!this.sk || this.seen.has(wrap.id)) return
+    const now = Date.now()
+    this.wrapTimes = this.wrapTimes.filter((t) => now - t < 1_000)
+    if (this.wrapTimes.length >= WRAP_BUDGET || this.wrapQueue.length) {
+      if (this.wrapQueue.length < WRAP_QUEUE_MAX && !this.wrapQueue.some((w) => w.id === wrap.id)) this.wrapQueue.push(wrap)
+      if (!this.wrapTimer) this.wrapTimer = setTimeout(() => this.drainWraps(), 250)
+      return
+    }
+    this.wrapTimes.push(now)
+    this.openWrap(wrap)
+  }
+
+  private drainWraps() {
+    this.wrapTimer = undefined
+    const now = Date.now()
+    this.wrapTimes = this.wrapTimes.filter((t) => now - t < 1_000)
+    while (this.wrapQueue.length && this.wrapTimes.length < WRAP_BUDGET) {
+      this.wrapTimes.push(now)
+      this.openWrap(this.wrapQueue.shift()!)
+    }
+    if (this.wrapQueue.length) this.wrapTimer = setTimeout(() => this.drainWraps(), 250)
+  }
+
+  private openWrap(wrap: NostrEvent) {
     if (!this.sk || this.seen.has(wrap.id)) return
     this.seen.add(wrap.id)
     let rumor

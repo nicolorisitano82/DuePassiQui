@@ -2,13 +2,8 @@
 <html lang="it">
   <head>
     <meta charset="UTF-8" />
-    <script>
-      // Senza HTTPS il browser blocca posizione, cifratura e installazione. Altervista ignora il
-      // redirect del .htaccess, quindi lo si fa qui, prima di caricare qualsiasi altra cosa.
-      if (location.protocol === 'http:' && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
-        location.replace('https://' + location.host + location.pathname + location.search + location.hash)
-      }
-    </script>
+    <!-- Primo script: HTTPS obbligatorio e niente pagina dentro riquadri di altri siti (public/boot.js). -->
+    <script src="./boot.js"></script>
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="apple-touch-icon" href="./icon-192.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
