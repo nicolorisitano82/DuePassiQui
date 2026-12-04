@@ -184,6 +184,8 @@ export type Net = {
 export type State = {
   status: Status
   error: string | null
+  /** Tipo di errore, quando l'interfaccia offre un rimedio (es. "Usa qui"). */
+  errorKind?: 'otherTab' | 'movedTab' | null
   profile: Profile
   extraRelays: string[]
   net: Net
@@ -323,15 +325,25 @@ function savePrefs(p: Prefs) {
  * salvata si sovrascriverebbero a vicenda. Il blocco si libera da solo chiudendo la scheda.
  * Ritorna la funzione per rilasciarlo, o null se un'altra scheda lo tiene già.
  */
-function acquireTabLock(): Promise<(() => void) | null> {
+/**
+ * Una sola scheda attiva per volta (Web Locks). Con `steal` la prendo io e l'altra scheda viene
+ * avvisata con `onLost` (si disattiva e lo dice).
+ */
+function acquireTabLock(steal: boolean, onLost: () => void): Promise<(() => void) | null> {
   if (!('locks' in navigator)) return Promise.resolve(() => {})
   return new Promise((resolve) => {
+    let held = false
     navigator.locks
-      .request('duepassiqui-active', { ifAvailable: true }, (lock) => {
+      .request('duepassiqui-active', steal ? { steal: true } : { ifAvailable: true }, (lock) => {
         if (!lock) return resolve(null)
+        held = true
         return new Promise<void>((release) => resolve(() => release()))
       })
-      .catch(() => resolve(() => {}))
+      .catch(() => {
+        // Lock preso da un'altra scheda con "Usa qui".
+        if (held) onLost()
+        else resolve(() => {})
+      })
   })
 }
 
@@ -654,7 +666,8 @@ class Session {
   }
 
   // --- ciclo di vita ---
-  async activate() {
+  /** `here`: l'app è attiva in un'altra scheda e l'utente sceglie di usarla in questa. */
+  async activate(here = false) {
     if (this.state.status !== 'idle' && this.state.status !== 'error') return
     if (!isValidNick(this.state.profile.nick)) {
       this.set({ status: 'error', error: tr().err.needNick })
@@ -669,11 +682,11 @@ class Session {
       return
     }
     const epoch = ++this.epoch
-    this.set({ status: 'probing', error: null })
-    const release = await acquireTabLock()
+    this.set({ status: 'probing', error: null, errorKind: null })
+    const release = await acquireTabLock(here, () => this.onLockLost())
     if (epoch !== this.epoch) return release?.()
     if (!release) {
-      this.set({ status: 'error', error: tr().err.otherTab })
+      this.set({ status: 'error', error: tr().err.otherTab, errorKind: 'otherTab' })
       return
     }
     this.releaseLock = release
@@ -790,6 +803,15 @@ class Session {
       status: 'idle', error: null, peers: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET, savedChats: 0,
       nickSuffix: null, nickClash: null, reputation: {}, spots: [], spotAcc: null, roulette: null, beacons: {},
     })
+  }
+
+  /** Un'altra scheda ha scelto "Usa qui": questa si ferma (chat e chiave restano salvate). */
+  private onLockLost() {
+    if (this.state.status === 'idle' || this.state.status === 'error') return
+    if (this.state.remember) this.saveNow()
+    this.releaseLock = null
+    this.teardown()
+    this.set({ status: 'error', error: tr().err.movedTab, errorKind: 'movedTab', peers: {}, cell: null, net: EMPTY_NET })
   }
 
   private teardown() {

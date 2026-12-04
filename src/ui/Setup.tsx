@@ -39,6 +39,19 @@ export function Setup() {
 
   return (
     <div className="page">
+      {/* Errore dell'attivazione in cima: dopo il tocco la pagina riparte dall'alto. */}
+      {st.error && (
+        <section className="card error-card" role="alert">
+          <p>{st.error}</p>
+          {(st.errorKind === 'otherTab' || st.errorKind === 'movedTab') && (
+            <div className="actions">
+              <button className="primary small" onClick={() => void session.activate(true)}>
+                {t.err.useHere}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
       {st.savedChats > 0 && (
         <section className="card highlight">
           <h2>{L.savedChats(st.savedChats)}</h2>
@@ -109,8 +122,6 @@ export function Setup() {
             <b>{L.adult}</b>
           </span>
         </label>
-
-        {st.error && <p className="error">{st.error}</p>}
 
         <button className="primary big" disabled={!desc.trim() || !isValidNick(nick) || !adult} onClick={start}>
           {st.savedChats > 0 ? L.resume : L.start}
