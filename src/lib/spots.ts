@@ -15,7 +15,15 @@ export const SPOT_PRECISION = 8
 
 export const spotCell = (lat: number, lon: number) => ngeohash.encode(lat, lon, SPOT_PRECISION)
 
-export const spotTag = (cell: string) => bytesToHex(sha256(utf8ToBytes(`duepassiqui:spot:${cell}`))).slice(0, 32)
+export const spotTag = (cell: string) => placeTag('spot', cell)
+
+/**
+ * Etichetta e chiave di un luogo, per tipo: 'spot' (tracce, cella da 8 caratteri) e 'room'
+ * (stanza del posto, cella da 7). Chi è lì le calcola; i relay vedono solo un hash.
+ */
+export const placeTag = (kind: 'spot' | 'room', cell: string) => bytesToHex(sha256(utf8ToBytes(`duepassiqui:${kind}:${cell}`))).slice(0, 32)
+export const ROOM_PRECISION = 7
+export const roomCell = (lat: number, lon: number) => ngeohash.encode(lat, lon, ROOM_PRECISION)
 
 /** Le celle da cui una traccia si legge: la mia e le 8 intorno. */
 export const spotCellsAround = (cell: string) => [cell, ...ngeohash.neighbors(cell)]
@@ -23,22 +31,22 @@ export const spotCellsAround = (cell: string) => [cell, ...ngeohash.neighbors(ce
 const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u))
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
 
-function spotKey(cell: string) {
-  const raw = sha256(utf8ToBytes(`duepassiqui:spot-key:${cell}`))
+function spotKey(cell: string, kind: 'spot' | 'room' = 'spot') {
+  const raw = sha256(utf8ToBytes(`duepassiqui:${kind}-key:${cell}`))
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt'])
 }
 
-export async function sealSpot(cell: string, data: object): Promise<string> {
+export async function sealSpot(cell: string, data: object, kind: 'spot' | 'room' = 'spot'): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12))
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await spotKey(cell), utf8ToBytes(JSON.stringify(data))))
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await spotKey(cell, kind), utf8ToBytes(JSON.stringify(data))))
   return `${b64(iv)}.${b64(ct)}`
 }
 
-export async function openSpot(cell: string, content: string): Promise<Record<string, unknown> | null> {
+export async function openSpot(cell: string, content: string, kind: 'spot' | 'room' = 'spot'): Promise<Record<string, unknown> | null> {
   const [iv, ct] = content.split('.')
-  if (!iv || !ct || content.length > 4000) return null
+  if (!iv || !ct || content.length > 8000) return null
   try {
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, await spotKey(cell), unb64(ct))
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, await spotKey(cell, kind), unb64(ct))
     const j = JSON.parse(new TextDecoder().decode(pt))
     return j && typeof j === 'object' ? j : null
   } catch {
@@ -65,5 +73,29 @@ export function saveFound(list: FoundSpot[]) {
     localStorage.setItem(FOUND_KEY, JSON.stringify(list.slice(-200)))
   } catch {
     /* ignora */
+  }
+}
+
+// ---------- Capsula del tempo (drand) ----------
+//
+// Il contenuto di una capsula è cifrato "a tempo" con tlock: la chiave la pubblica la rete drand
+// (League of Entropy) al giro corrispondente all'ora scelta. Prima nessuno può aprirla, nemmeno
+// chi l'ha scritta. La libreria si carica solo quando serve.
+
+export async function timeSeal(openAt: number, data: object): Promise<string> {
+  const { timelockEncrypt, mainnetClient, roundAt, Buffer } = await import('tlock-js')
+  const client = mainnetClient()
+  const round = roundAt(openAt, await client.chain().info())
+  return timelockEncrypt(round, Buffer.from(JSON.stringify(data)), client)
+}
+
+/** Null se è troppo presto o se drand non risponde (si riprova più tardi). */
+export async function timeOpen(ciphertext: string): Promise<Record<string, unknown> | null> {
+  try {
+    const { timelockDecrypt, mainnetClient } = await import('tlock-js')
+    const j = JSON.parse((await timelockDecrypt(ciphertext, mainnetClient())).toString())
+    return j && typeof j === 'object' ? j : null
+  } catch {
+    return null
   }
 }

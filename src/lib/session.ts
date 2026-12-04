@@ -85,9 +85,12 @@ import { tr } from '../i18n'
 import { blockedForever, longIdentity, longKey, rememberBlock, rememberMet, saveTicket, trust } from './identity'
 import { mineTicket, validTicket } from './ticket'
 import { hasAccepted } from './terms'
-import { loadFound, openSpot, saveFound, sealSpot, spotCell, spotCellsAround, spotTag, type FoundSpot } from './spots'
+import { loadFound, openSpot, placeTag, roomCell, saveFound, sealSpot, spotCell, spotCellsAround, spotTag, timeOpen, timeSeal, type FoundSpot } from './spots'
 import { beaconSeed } from './beacon'
 import { ROULETTE_CHAT_MS, ROULETTE_DECIDE_MS, ROULETTE_SEEK_MS, roulettePartner, rouletteSlot } from './roulette'
+import { KIND_ROOM, ROOM_POW, ROOM_TTL_S, ROOM_EVERY_MS, MAX_ROOM_MSG, MAX_TRIP_DAYS, TRIP_AHEAD_DAYS, TRIP_SEE_KM, CAPSULE_MAX_DAYS } from './config'
+import ngeohash from 'ngeohash'
+import { cityById } from './places'
 import { KIND_SPOT, MAX_SPOT, SPOT_EVERY_MS, SPOT_MAX_DAYS, SPOT_POW, MAX_EVENT_MEMBERS, MAX_PLANS_PER_DAY, PLAN_AHEAD_MS, PLAN_LASTS_MS } from './config'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { KIND_VOUCH, REP_CACHE_MS, TICKET_REQUIRED_FROM, VOUCH_NS, VOUCH_POW } from './config'
@@ -233,6 +236,10 @@ export type State = {
   safeLink: { gpk: string; url: string; safe: SafeDate } | null
   /** "Ci sarò" annunciati in zona. */
   plans: Plan[]
+  /** Modalità viaggio: chi arriva nella mia città (e i miei viaggi). */
+  trips: Trip[]
+  /** Stanza del posto: messaggi di chi è qui intorno (~200 m), dal più vecchio. */
+  room: RoomMsg[]
   /** Chat da aprire dopo un invito o un evento via link. */
   openRequest: string | null
 }
@@ -255,7 +262,12 @@ export type Spot = {
   id: string; pubkey: string; nick: string; text: string; at: number; exp: number
   /** Immagine allegata: in caricamento, pronta (object URL) o non disponibile. */
   img?: { state: 'loading' | 'ready' | 'failed'; url?: string; gif?: boolean }
+  /** Capsula del tempo: si apre all'istante `at` (ms); `tl` è il contenuto cifrato a tempo. */
+  capsule?: { at: number; tl: string; open: boolean }
 }
+
+export type Trip = { id: string; pubkey: string; nick: string; desc: string; tags: string[]; city: string; from: number; to: number; ib: string[] }
+export type RoomMsg = { id: string; pubkey: string; nick: string; text: string; at: number; ib: string[] }
 
 /** count: persone diverse che attestano di averla incontrata; known: quante di queste ho incontrato anch'io. */
 export type Reputation = { count: number; known: number; at: number }
@@ -378,6 +390,7 @@ const meetFields = (p: { place: string; at: number; lat?: number; lon?: number }
 
 const localId = () => `l${Date.now()}-${msgCounter++}`
 const uniq = (xs: string[]) => [...new Set(xs)]
+const strList = (x: unknown) => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : [])
 /** Buste NIP-17 aperte al secondo, al massimo (vedi onWrap). */
 const WRAP_BUDGET = 40
 const WRAP_QUEUE_MAX = 2_000
@@ -528,6 +541,8 @@ class Session {
       safeLink: null,
       plans: [],
       openRequest: null,
+      trips: [],
+      room: [],
     }
   }
 
@@ -863,6 +878,11 @@ class Session {
     this.spotSub?.close()
     this.spotSub = null
     this.spotCellNow = null
+    this.roomSub?.close()
+    this.roomSub = null
+    this.roomCellNow = null
+    this.tripSub?.close()
+    this.tripSub = null
     this.rlSent = null
     this.rlSentTo.clear()
     this.rlSkip.clear()
@@ -964,7 +984,9 @@ class Session {
   private async onFix(fix: Fix, epoch: number) {
     this.onSpotFix(fix)
     const cell = cellOf(fix)
-    if (cell === this.state.cell) return
+    // Stessa zona e già visibile: niente da fare. Se invece non risultavo ancora visibile (es.
+    // "Riprova" dopo un errore), la posizione si usa comunque.
+    if (cell === this.state.cell && this.state.status === 'online') return
     const { presence, listen } = await this.presenceRelaysFor(cell)
     if (epoch !== this.epoch) return
     this.set({ cell, status: 'online', geoError: null, net: { ...this.state.net, presence, listen } })
@@ -987,6 +1009,8 @@ class Session {
     this.subscribeReports()
     this.subscribeZone()
     this.subscribeSpots()
+    this.subscribeRoom()
+    this.subscribeTrips()
   }
 
   private publishPresence(leave = false): Promise<string>[] {
@@ -2043,6 +2067,143 @@ class Session {
     if (this.state.openRequest) this.set({ openRequest: null })
   }
 
+  // ---------- Stanza del posto ----------
+  //
+  // Chat pubblica di chi è qui intorno: cella geohash da 7 caratteri (~150 m) e le 8 accanto.
+  // Come le tracce, l'evento porta solo un hash della cella e il testo è cifrato con una chiave
+  // ricavata dalla cella: lo legge chi è sul posto. I messaggi durano 3 ore.
+
+  private roomSub: { close: () => void } | null = null
+  private roomCellNow: string | null = null
+  private roomLastAt = 0
+
+  private onRoomFix(fix: Fix) {
+    const cell = roomCell(fix.lat, fix.lon)
+    if (cell === this.roomCellNow) return
+    this.roomCellNow = cell
+    const near = new Set([cell, ...ngeohash.neighbors(cell)].map((c) => placeTag('room', c)))
+    this.set({ room: this.state.room.filter((m) => near.has(this.roomTagOf.get(m.id) ?? '')) })
+    this.subscribeRoom()
+  }
+
+  private roomTagOf = new Map<string, string>()
+
+  private subscribeRoom() {
+    if (!this.pool || !this.roomCellNow || !this.state.net.listen.length) return
+    this.roomSub?.close()
+    const cells = [this.roomCellNow, ...ngeohash.neighbors(this.roomCellNow)]
+    const byTag = new Map(cells.map((c) => [placeTag('room', c), c]))
+    this.roomSub = this.pool.subscribe(
+      uniq([...this.state.net.listen, ...this.state.net.presence]),
+      { kinds: [KIND_ROOM], '#x': [...byTag.keys()], since: Math.floor(Date.now() / 1000) - ROOM_TTL_S },
+      { onevent: (ev) => void this.onRoom(ev, byTag) },
+    )
+  }
+
+  private async onRoom(ev: NostrEvent, byTag: Map<string, string>) {
+    const now = Math.floor(Date.now() / 1000)
+    if (ev.kind !== KIND_ROOM || getPow(ev.id) < ROOM_POW || this.isBlocked(ev.pubkey) || this.state.room.some((m) => m.id === ev.id)) return
+    if (now - ev.created_at > ROOM_TTL_S || ev.created_at - now > 60) return
+    const tag = ev.tags.find((t) => t[0] === 'x')?.[1]
+    const cell = tag && byTag.get(tag)
+    if (!cell) return
+    const c = await openSpot(cell, ev.content, 'room')
+    if (!c || c.app !== APP_TAG || typeof c.n !== 'string' || typeof c.text !== 'string') return
+    const text = c.text.trim().slice(0, MAX_ROOM_MSG)
+    const nick = cleanNick(c.n)
+    if (!text || !isValidNick(nick) || this.state.room.some((m) => m.id === ev.id)) return
+    this.roomTagOf.set(ev.id, tag)
+    const msg: RoomMsg = { id: ev.id, pubkey: ev.pubkey, nick, text, at: ev.created_at * 1000, ib: cleanInbox(c.ib) }
+    this.set({ room: [...this.state.room, msg].sort((a, b) => a.at - b.at).slice(-200) })
+  }
+
+  /** Quanto manca prima di poter scrivere di nuovo nella stanza (ms). */
+  roomWait() {
+    return Math.max(0, this.roomLastAt + ROOM_EVERY_MS - Date.now())
+  }
+
+  async sendRoom(text: string): Promise<boolean> {
+    const t = text.trim().slice(0, MAX_ROOM_MSG)
+    if (!t || !this.pool || !this.sk || !this.pk || !this.roomCellNow || this.roomWait() > 0) return false
+    this.roomLastAt = Date.now()
+    const cell = this.roomCellNow
+    const now = Math.floor(Date.now() / 1000)
+    const content = await sealSpot(cell, { app: APP_TAG, n: this.myNick(), text: t, ib: this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)) }, 'room')
+    const mined = minePow(
+      { kind: KIND_ROOM, pubkey: this.pk, created_at: now, tags: [['x', placeTag('room', cell)], ['expiration', String(now + ROOM_TTL_S)]], content },
+      ROOM_POW,
+    )
+    const ev = finalizeEvent({ kind: mined.kind, created_at: mined.created_at, tags: mined.tags, content: mined.content }, this.sk)
+    this.pool.publish(uniq([...this.state.net.presence, ...this.state.net.listen]), ev).forEach((p) => p.catch(() => {}))
+    await this.onRoom(ev, new Map([[placeTag('room', cell), cell]]))
+    return true
+  }
+
+  private pruneRoom() {
+    const min = Date.now() - ROOM_TTL_S * 1000
+    const room = this.state.room.filter((m) => m.at > min && !this.isBlocked(m.pubkey))
+    if (room.length !== this.state.room.length) this.set({ room })
+  }
+
+  // ---------- Modalità viaggio ----------
+  //
+  // "Sarò a Roma dal 12 al 15": annuncio pubblico nella zona della città di destinazione (celle
+  // da 4-6 caratteri del centro), sui relay di quell'area, con scadenza alla fine del soggiorno.
+  // Chi vive lì (entro 25 km) lo vede e può scrivere prima dell'arrivo.
+
+  private tripSub: { close: () => void } | null = null
+
+  private subscribeTrips() {
+    if (!this.pool || !this.state.cell) return
+    this.tripSub?.close()
+    const p4 = this.state.cell.slice(0, 4)
+    this.tripSub = this.pool.subscribe(
+      uniq([...this.state.net.listen, ...this.state.net.presence]),
+      { kinds: [KIND_ZONE], '#t': ['dpq-trip'], '#g': [p4, ...ngeohash.neighbors(p4)], since: Math.floor(Date.now() / 1000) - TRIP_AHEAD_DAYS * 86400 },
+      { onevent: (ev) => this.onZone(ev) },
+    )
+  }
+
+  async addTrip(cityId: string, from: number, to: number): Promise<string | null> {
+    const city = cityById(cityId)
+    if (!city || !this.pool || !this.sk || !this.pk) return null
+    const T = tr().trip
+    if (to <= from || to - from > MAX_TRIP_DAYS * 86400_000 || to < Date.now() || from > Date.now() + TRIP_AHEAD_DAYS * 86400_000) return T.badDates
+    const cell = ngeohash.encode(city.lat, city.lon, 6)
+    const now = Math.floor(Date.now() / 1000)
+    const mined = minePow(
+      {
+        kind: KIND_ZONE,
+        pubkey: this.pk,
+        created_at: now,
+        tags: [['g', cell], ['g', cell.slice(0, 5)], ['g', cell.slice(0, 4)], ['t', APP_TAG], ['t', 'dpq-trip'], ['expiration', String(Math.floor(to / 1000))]],
+        content: JSON.stringify({
+          app: APP_TAG, type: 'trip', city: city.id, from, to, n: this.myNick(), d: this.state.profile.description,
+          tags: this.state.profile.tags, ib: this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)),
+        }),
+      },
+      ZONE_POW,
+    )
+    const ev = finalizeEvent({ kind: mined.kind, created_at: mined.created_at, tags: mined.tags, content: mined.content }, this.sk)
+    // Sui relay della zona di destinazione (dove ascolta chi vive lì).
+    const relays = uniq([...(await this.keyRelays(cell.slice(0, RELAY_AREA_PRECISION), PRESENCE_POOL)), ...this.state.extraRelays])
+    this.pool.publish(relays, ev).forEach((p) => p.catch(() => {}))
+    this.onZone(ev, true)
+    return null
+  }
+
+  deleteTrip(id: string) {
+    const x = this.state.trips.find((t) => t.id === id)
+    if (!x || x.pubkey !== this.pk || !this.sk || !this.pool) return
+    const city = cityById(x.city)
+    const ev = finalizeEvent({ kind: 5, created_at: Math.floor(Date.now() / 1000), tags: [['e', id], ['k', String(KIND_ZONE)]], content: '' }, this.sk)
+    void (async () => {
+      const relays = city ? await this.keyRelays(ngeohash.encode(city.lat, city.lon, RELAY_AREA_PRECISION), PRESENCE_POOL) : []
+      this.pool?.publish(uniq([...relays, ...this.state.net.presence]), ev).forEach((p) => p.catch(() => {}))
+    })()
+    this.set({ trips: this.state.trips.filter((t) => t.id !== id) })
+  }
+
   // ---------- Ci sarò ----------
   //
   // Annuncio pubblico di zona (come la bacheca, tipo 'plan'): attività, ora, luogo facoltativo.
@@ -2090,6 +2251,7 @@ class Session {
 
   /** Nuova posizione: se cambia la cella da ~38 m, si ascoltano le tracce della zona intorno. */
   private onSpotFix(fix: Fix) {
+    this.onRoomFix(fix)
     if (this.state.spotAcc !== Math.round(fix.acc)) this.set({ spotAcc: Math.round(fix.acc) })
     const cell = spotCell(fix.lat, fix.lon)
     if (cell === this.spotCellNow) return
@@ -2122,27 +2284,64 @@ class Session {
     const tag = ev.tags.find((t) => t[0] === 'x')?.[1]
     const cell = tag && byTag.get(tag)
     const exp = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1])
-    if (!cell || !exp || exp <= now || exp - ev.created_at > SPOT_MAX_DAYS * 86400 + 60) return
+    if (!cell || !exp || exp <= now || exp - ev.created_at > (CAPSULE_MAX_DAYS + SPOT_MAX_DAYS) * 86400 + 60) return
     const c = await openSpot(cell, ev.content)
     if (!c || c.app !== APP_TAG || typeof c.n !== 'string') return
-    const text = typeof c.text === 'string' ? c.text.trim().slice(0, MAX_SPOT) : ''
     const nick = cleanNick(c.n)
-    const ref = spotImage(c.img)
-    if ((!text && !ref) || !isValidNick(nick) || this.state.spots.some((x) => x.id === ev.id)) return
+    // Capsula del tempo: contenuto cifrato a tempo, si apre all'ora indicata.
+    const cap = typeof c.cap === 'number' && typeof c.tl === 'string' && c.tl.length < 6000 ? { at: c.cap, tl: c.tl } : null
+    if (cap && (cap.at / 1000 - ev.created_at > CAPSULE_MAX_DAYS * 86400 + 60 || exp > cap.at / 1000 + SPOT_MAX_DAYS * 86400 + 60)) return
+    if (!cap && exp - ev.created_at > SPOT_MAX_DAYS * 86400 + 60) return
+    const text = !cap && typeof c.text === 'string' ? c.text.trim().slice(0, MAX_SPOT) : ''
+    const ref = cap ? null : spotImage(c.img)
+    if ((!text && !ref && !cap) || !isValidNick(nick) || this.state.spots.some((x) => x.id === ev.id)) return
     this.spotTagOf.set(ev.id, tag)
     const spot: Spot = {
       id: ev.id, pubkey: ev.pubkey, nick, text, at: ev.created_at * 1000, exp: exp * 1000,
       ...(ref ? { img: { state: 'loading' as const, gif: ref.mime === GIF_MIME } } : {}),
+      ...(cap ? { capsule: { ...cap, open: false } } : {}),
     }
     const spots = [spot, ...this.state.spots].sort((a, b) => b.at - a.at).slice(0, 50)
     // Raccolta: le tracce degli altri trovate qui restano sul dispositivo.
     let found = this.state.found
     if (ev.pubkey !== this.pk && !found.some((f) => f.id === ev.id)) {
-      found = [...found, { id: ev.id, text, nick, at: spot.at, foundAt: Date.now(), ...(ref ? { img: true } : {}) }].slice(-200)
+      found = [...found, { id: ev.id, text: cap ? tr().capsule.foundLocked : text, nick, at: spot.at, foundAt: Date.now(), ...(ref ? { img: true } : {}) }].slice(-200)
       saveFound(found)
     }
     this.set({ spots, found })
     if (ref) void this.loadSpotImage(ev.id, ref, preview)
+    if (cap && Date.now() >= cap.at) void this.openCapsule(ev.id, preview)
+  }
+
+  private capTried = new Map<string, number>()
+
+  /** Apre una capsula arrivata alla sua ora (chiede a drand la chiave del giro). */
+  private async openCapsule(id: string, preview?: Blob) {
+    const x = this.state.spots.find((s) => s.id === id)
+    if (!x?.capsule || x.capsule.open || Date.now() < x.capsule.at) return
+    if (Date.now() - (this.capTried.get(id) ?? 0) < 30_000) return
+    this.capTried.set(id, Date.now())
+    const inner = await timeOpen(x.capsule.tl)
+    if (!inner) return
+    const text = typeof inner.text === 'string' ? inner.text.trim().slice(0, MAX_SPOT) : ''
+    const ref = spotImage(inner.img)
+    this.set({
+      spots: this.state.spots.map((s) =>
+        s.id === id
+          ? { ...s, text, capsule: { ...s.capsule!, open: true }, ...(ref ? { img: { state: 'loading' as const, gif: ref.mime === GIF_MIME } } : {}) }
+          : s,
+      ),
+    })
+    if (ref) void this.loadSpotImage(id, ref, preview)
+    const found = this.state.found.map((f) => (f.id === id ? { ...f, text: text || tr().spots.photoOnly, ...(ref ? { img: true } : {}) } : f))
+    saveFound(found)
+    this.set({ found })
+  }
+
+  /** Capsule arrivate all'ora mentre l'app è aperta. */
+  private capsuleTick() {
+    const now = Date.now()
+    for (const x of this.state.spots) if (x.capsule && !x.capsule.open && now >= x.capsule.at) void this.openCapsule(x.id)
   }
 
   /** Scarica e decifra l'immagine di una traccia (la mia la mostro subito dall'anteprima locale). */
@@ -2171,7 +2370,8 @@ class Session {
   }
 
   /** Lascia una traccia qui: posizione precisa una tantum, testo cifrato con la chiave della cella. */
-  async leaveSpot(text: string, days: number, file?: File | null): Promise<string | null> {
+  /** `openAt`: capsula del tempo, si apre a quell'istante (ms). */
+  async leaveSpot(text: string, days: number, file?: File | null, openAt?: number): Promise<string | null> {
     const t = text.trim().slice(0, MAX_SPOT)
     if ((!t && !file) || !this.pool || !this.sk || !this.pk) return null
     if (this.spotWait() > 0) return tr().spots.notNow
@@ -2184,7 +2384,7 @@ class Session {
     }
     const cell = spotCell(fix.lat, fix.lon)
     const now = Math.floor(Date.now() / 1000)
-    const exp = now + Math.min(SPOT_MAX_DAYS, Math.max(1, days)) * 86400
+    let exp = now + Math.min(SPOT_MAX_DAYS, Math.max(1, days)) * 86400
     // Immagine: ridotta (senza EXIF né GPS), cifrata con una chiave casuale e caricata su Blossom.
     // La chiave viaggia dentro la traccia, cifrata a sua volta con la chiave del luogo.
     let img: BlobRef | undefined
@@ -2200,7 +2400,18 @@ class Session {
         return (e as Error).message || tr().err.photoConvert
       }
     }
-    const content = await sealSpot(cell, { app: APP_TAG, text: t, n: this.myNick(), ...(img ? { img } : {}) })
+    let sealed: object = { app: APP_TAG, text: t, n: this.myNick(), ...(img ? { img } : {}) }
+    if (openAt) {
+      // Capsula: testo e foto cifrati a tempo con drand; visibile per `days` giorni dopo l'apertura.
+      if (openAt < Date.now() + 60_000 || openAt > Date.now() + CAPSULE_MAX_DAYS * 86400_000) return tr().capsule.badDate
+      try {
+        sealed = { app: APP_TAG, n: this.myNick(), cap: openAt, tl: await timeSeal(openAt, { text: t, ...(img ? { img } : {}) }) }
+      } catch {
+        return tr().capsule.noDrand
+      }
+      exp = Math.floor(openAt / 1000) + Math.min(SPOT_MAX_DAYS, Math.max(1, days)) * 86400
+    }
+    const content = await sealSpot(cell, sealed)
     const mined = minePow(
       { kind: KIND_SPOT, pubkey: this.pk, created_at: now, tags: [['x', spotTag(cell)], ['expiration', String(exp)]], content },
       SPOT_POW,
@@ -2500,6 +2711,7 @@ class Session {
 
   private rouletteTick() {
     this.safeTick()
+    this.capsuleTick()
     const now = Date.now()
     // Chat della roulette: scadenza, decisione, chiusura.
     for (const c of Object.values(this.state.convs)) {
@@ -2582,6 +2794,10 @@ class Session {
   }
 
   // ---------- Fiducia: biglietto d'ingresso, attestati, blocchi ricordati ----------
+
+  isBlockedKey(pk: string) {
+    return this.isBlocked(pk)
+  }
 
   private isBlocked(pk: string) {
     return this.state.blocked.includes(pk) || blockedForever(pk)
@@ -2848,12 +3064,13 @@ class Session {
     )
   }
 
-  private onZone(ev: NostrEvent) {
+  private onZone(ev: NostrEvent, mine = false) {
     const now = Math.floor(Date.now() / 1000)
     if (ev.kind !== KIND_ZONE || getPow(ev.id) < ZONE_POW || this.state.blocked.includes(ev.pubkey)) return
     // "Ci sarò" può riguardare domani: vive fino a 26 ore; bacheca e gruppi al massimo 6.
     const long = ev.content.includes('"type":"plan"')
-    const maxS = long ? (PLAN_AHEAD_MS + PLAN_LASTS_MS) / 1000 + 60 : 6 * 3600 + 60
+    const trip = ev.content.includes('"type":"trip"')
+    const maxS = trip ? (TRIP_AHEAD_DAYS + MAX_TRIP_DAYS) * 86400 + 60 : long ? (PLAN_AHEAD_MS + PLAN_LASTS_MS) / 1000 + 60 : 6 * 3600 + 60
     if (this.hiddenPosts.has(ev.id) || now - ev.created_at > maxS || ev.created_at - now > 60) return
     if (!ev.tags.some((t) => t[0] === 't' && t[1] === APP_TAG)) return
     const exp = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1])
@@ -2867,6 +3084,18 @@ class Session {
       return
     }
     if (c?.app !== APP_TAG) return
+    // Viaggio: lo vede chi vive entro 25 km dalla città, qualunque distanza abbia scelto.
+    if (c.type === 'trip') {
+      if (!mine && cellDistanceKm(this.state.cell, cell) > TRIP_SEE_KM) return
+      const city = typeof c.city === 'string' ? cityById(c.city) : undefined
+      const from = Number(c.from), to = Number(c.to)
+      const nick = typeof c.n === 'string' ? cleanNick(c.n) : ''
+      if (!city || !isValidNick(nick) || !(to > from) || to - from > MAX_TRIP_DAYS * 86400_000 || this.state.trips.some((t) => t.id === ev.id)) return
+      const prof = cleanProfile({ nick, description: typeof c.d === 'string' ? c.d : '', tags: strList(c.tags) })
+      const x: Trip = { id: ev.id, pubkey: ev.pubkey, nick, desc: prof.description, tags: prof.tags, city: city.id, from, to, ib: cleanInbox(c.ib) }
+      this.set({ trips: [...this.state.trips, x].filter((t) => t.to > Date.now()).sort((a, b) => a.from - b.from).slice(0, 200) })
+      return
+    }
     // Distanza reciproca, come per la presenza.
     const radius = isRadius(c.r) ? c.r : DEFAULT_RADIUS_KM
     if (cellDistanceKm(this.state.cell, cell) > Math.min(this.state.radius, radius)) return
@@ -2904,6 +3133,8 @@ class Session {
     if (board.length !== this.state.board.length) this.set({ board })
     const plans = this.state.plans.filter((p) => !(ids.includes(p.id) && p.pubkey === ev.pubkey))
     if (plans.length !== this.state.plans.length) this.set({ plans })
+    const trips = this.state.trips.filter((t) => !(ids.includes(t.id) && t.pubkey === ev.pubkey))
+    if (trips.length !== this.state.trips.length) this.set({ trips })
   }
 
   /** Toglie dalla bacheca e dai gruppi in zona ciò che è scaduto. */
@@ -2912,6 +3143,9 @@ class Session {
     const board = this.state.board.filter((p) => p.exp > now && !this.state.blocked.includes(p.pubkey))
     const plans = this.state.plans.filter((p) => p.exp > now && !this.isBlocked(p.pubkey))
     if (plans.length !== this.state.plans.length) this.set({ plans })
+    const trips = this.state.trips.filter((t) => t.to > now && !this.isBlocked(t.pubkey))
+    if (trips.length !== this.state.trips.length) this.set({ trips })
+    this.pruneRoom()
     const zoneGroups = Object.fromEntries(Object.entries(this.state.zoneGroups).filter(([, z]) => z.exp > now))
     if (board.length !== this.state.board.length || Object.keys(zoneGroups).length !== Object.keys(this.state.zoneGroups).length) {
       this.set({ board, zoneGroups })

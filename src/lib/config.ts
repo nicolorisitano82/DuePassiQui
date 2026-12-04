@@ -236,3 +236,16 @@ export const MAX_EVENT_MEMBERS = 50
 export const MAX_PLANS_PER_DAY = 3
 export const PLAN_AHEAD_MS = 24 * 3600_000
 export const PLAN_LASTS_MS = 2 * 3600_000
+
+/** Stanza del posto: chat pubblica di chi è nel raggio di ~150-300 m, messaggi che durano 3 ore. */
+export const KIND_ROOM = 7722
+export const ROOM_POW = 12
+export const ROOM_TTL_S = 3 * 3600
+export const ROOM_EVERY_MS = 4_000
+export const MAX_ROOM_MSG = 280
+/** Modalità viaggio: soggiorni fino a 31 giorni, annunciati fino a 180 giorni prima; visibili entro 25 km. */
+export const MAX_TRIP_DAYS = 31
+export const TRIP_AHEAD_DAYS = 180
+export const TRIP_SEE_KM = 25
+/** Capsule del tempo: si aprono fino a un anno dopo. */
+export const CAPSULE_MAX_DAYS = 365

@@ -241,3 +241,10 @@ export const IconBoard = (p: P) => (
     <path d="M7.5 10h9M7.5 13h6" />
   </Svg>
 )
+
+/** Aereo: modalità viaggio. */
+export const IconPlane = (p: P) => (
+  <Svg {...p}>
+    <path d="M10.5 13.5 4 11l-1-1.5 2-.5 5.5 1.5L15 5.5c.8-.8 2.2-1 3-.2.8.8.6 2.2-.2 3L13.5 13l1.5 5.5-.5 2-1.5-1-2.5-6.5Z" />
+  </Svg>
+)

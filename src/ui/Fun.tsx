@@ -19,6 +19,12 @@ export function Spots() {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [file, setFile] = useState<File | null>(null)
+  // Capsula del tempo: si apre solo da questa data (datetime-local, ora locale).
+  const [capsule, setCapsule] = useState(false)
+  const [openAt, setOpenAt] = useState(() => {
+    const d = new Date(Date.now() + 86400_000 - new Date().getTimezoneOffset() * 60_000)
+    return d.toISOString().slice(0, 16)
+  })
   const fileRef = useRef<HTMLInputElement>(null)
   const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file])
   useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview])
@@ -29,11 +35,12 @@ export function Spots() {
   const send = async () => {
     setBusy(true)
     setMsg(null)
-    const err = await session.leaveSpot(text, days, file)
+    const err = await session.leaveSpot(text, days, file, capsule ? new Date(openAt).getTime() : undefined)
     setBusy(false)
     if (err) return setMsg({ ok: false, text: err })
     setText('')
     setFile(null)
+    setCapsule(false)
     setOpen(false)
     setMsg({ ok: true, text: S.left })
   }
@@ -76,6 +83,19 @@ export function Spots() {
               <IconCamera size={17} /> {S.addPhoto}
             </button>
           )}
+          <label className="toggle capsule-toggle">
+            <input type="checkbox" checked={capsule} onChange={(e) => setCapsule(e.target.checked)} />
+            <span>
+              <b>{t.capsule.toggle}</b>
+              <span className="muted small">{t.capsule.toggleHint}</span>
+            </span>
+          </label>
+          {capsule && (
+            <label className="field capsule-date">
+              <span>{t.capsule.opensAt}</span>
+              <input type="datetime-local" value={openAt} onChange={(e) => setOpenAt(e.target.value)} />
+            </label>
+          )}
           <div className="timer-row">
             {[1, 3, 7].map((d) => (
               <button key={d} className={`chip ${days === d ? 'on' : ''}`} onClick={() => setDays(d)}>
@@ -83,7 +103,7 @@ export function Spots() {
               </button>
             ))}
           </div>
-          <p className="muted small">{S.privacy}</p>
+          <p className="muted small">{capsule ? t.capsule.how : S.privacy}</p>
           <div className="actions">
             <button className="ghost" onClick={() => setOpen(false)}>
               {t.common.cancel}
@@ -100,7 +120,17 @@ export function Spots() {
         !open && <p className="muted small spots-empty">{S.none}</p>
       ) : (
         spots.map((x) => (
-          <div key={x.id} className="card spot">
+          <div key={x.id} className={`card spot ${x.capsule ? 'capsule' : ''} ${x.capsule && !x.capsule.open ? 'locked' : ''}`}>
+            {x.capsule && !x.capsule.open && (
+              <div className="capsule-lock">
+                <span className="capsule-icon" aria-hidden>
+                  ⏳
+                </span>
+                <b>{Date.now() >= x.capsule.at ? t.capsule.opening : t.capsule.locked(fmtDate(x.capsule.at))}</b>
+                <span className="muted small">{t.capsule.lockedHint}</span>
+              </div>
+            )}
+            {x.capsule?.open && <p className="capsule-opened small">⏳ {t.capsule.opened(fmtDate(x.capsule.at))}</p>}
             {x.img && (
               <div className={`spot-img ${x.img.state}`}>
                 {x.img.state === 'ready' && x.img.url ? (
@@ -183,6 +213,8 @@ export function RouletteCard() {
     </section>
   )
 }
+
+const fmtDate = (t: number) => new Date(t).toLocaleString([], { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 const mmss = (ms: number) => {
   const s = Math.max(0, Math.ceil(ms / 1000))

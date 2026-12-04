@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react'
 import { TrustBadges } from './Trust'
 import { RouletteCard, Spots } from './Fun'
 import { GrowthRows, Plans } from './Growth'
+import { RoomView, TripsView } from './Places'
 import { useTrust } from '../lib/identity'
 import { session, type Conv } from '../lib/session'
 import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME } from '../lib/config'
-import { IconBack, IconBoard, IconCalendar, IconChevron, IconDice, IconGroup, IconPin, IconSparkle } from './icons'
+import { IconBack, IconBoard, IconCalendar, IconChat, IconChevron, IconDice, IconGroup, IconPin, IconPlane, IconSparkle } from './icons'
 import { AVAILABILITY, type AvailabilityKind, type Presence } from '../lib/protocol'
 import { ReportSheet, ReportWarn } from './Report'
 import { Board, ZoneGroups } from './Zone'
@@ -71,6 +72,8 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
           <button className="explore-back" onClick={() => setView(null)}>
             <IconBack size={20} /> {t.explore.back}
           </button>
+          {view === 'room' && <RoomView />}
+          {view === 'trips' && <TripsView />}
           {view === 'roulette' && <RouletteCard />}
           {view === 'plans' && <Plans />}
           {view === 'groups' && (
@@ -497,7 +500,7 @@ function Availability() {
   )
 }
 
-type ExploreView = 'roulette' | 'plans' | 'groups' | 'spots' | 'board'
+type ExploreView = 'room' | 'roulette' | 'plans' | 'trips' | 'groups' | 'spots' | 'board'
 
 /**
  * "Esplora": gli altri modi per incontrarsi, raccolti in riquadri compatti con il loro conteggio.
@@ -505,7 +508,8 @@ type ExploreView = 'roulette' | 'plans' | 'groups' | 'spots' | 'board'
  */
 function Explore({ onOpen }: { onOpen: (v: ExploreView) => void }) {
   const st = useSession()
-  const E = useI18n().t.explore
+  const { t } = useI18n()
+  const E = t.explore
   const now = Date.now()
   if (st.status !== 'online') return null
   const plans = new Set(st.plans.filter((p) => p.exp > now).map((p) => `${p.k}:${Math.round(p.at / 1_800_000)}`)).size
@@ -513,9 +517,13 @@ function Explore({ onOpen }: { onOpen: (v: ExploreView) => void }) {
   const spots = st.spots.filter((x) => x.exp > now).length
   const board = st.board.filter((p) => p.exp > now).length
   const seeking = st.roulette && st.roulette.until > now
+  const roomN = st.room.length
+  const arriving = st.trips.filter((x) => x.pubkey !== session.me && x.to > now).length
   const tiles: { id: ExploreView; icon: React.ReactNode; tone: string; title: string; sub: string; n?: number; on?: boolean }[] = [
+    { id: 'room', icon: <IconChat size={20} />, tone: 'room', title: t.room.tile, sub: roomN ? t.room.tileN(roomN) : t.room.tileSub, n: roomN },
     { id: 'roulette', icon: <IconDice size={20} />, tone: 'dice', title: E.roulette, sub: seeking ? E.rouletteOn : E.rouletteSub, on: !!seeking },
     { id: 'plans', icon: <IconCalendar size={20} />, tone: 'plans', title: E.plans, sub: plans ? E.plansN(plans) : E.plansSub, n: plans },
+    { id: 'trips', icon: <IconPlane size={20} />, tone: 'trips', title: t.trip.tile, sub: arriving ? t.trip.tileN(arriving) : t.trip.tileSub, n: arriving },
     { id: 'groups', icon: <IconGroup size={20} />, tone: 'groups', title: E.groups, sub: groups ? E.groupsN(groups) : E.groupsSub, n: groups },
     { id: 'spots', icon: <IconPin size={20} />, tone: 'spots', title: E.spots, sub: spots ? E.spotsN(spots) : E.spotsSub, n: spots },
     { id: 'board', icon: <IconBoard size={20} />, tone: 'board', title: E.board, sub: board ? E.boardN(board) : E.boardSub, n: board },
