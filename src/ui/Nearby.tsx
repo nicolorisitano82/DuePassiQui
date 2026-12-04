@@ -5,7 +5,7 @@ import { GrowthRows, Plans } from './Growth'
 import { useTrust } from '../lib/identity'
 import { session, type Conv } from '../lib/session'
 import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME } from '../lib/config'
-import { IconChevron, IconGroup, IconSparkle } from './icons'
+import { IconBack, IconBoard, IconCalendar, IconChevron, IconDice, IconGroup, IconPin, IconSparkle } from './icons'
 import { AVAILABILITY, type AvailabilityKind, type Presence } from '../lib/protocol'
 import { ReportSheet, ReportWarn } from './Report'
 import { Board, ZoneGroups } from './Zone'
@@ -22,6 +22,8 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
   const { t } = useI18n()
   const L = t.peers
   const [filter, setFilter] = useState<AvailabilityKind | null>(null)
+  // Una sezione di "Esplora" aperta al posto dell'elenco (null = elenco dei vicini).
+  const [view, setView] = useState<ExploreView | null>(null)
   // Con tante persone: prime 30, poi "Mostra altre" (una lista infinita non si scorre comunque).
   const [limit, setLimit] = useState(PAGE)
   useTick(5000)
@@ -64,10 +66,26 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
           </div>
         </section>
       )}
+      {view ? (
+        <>
+          <button className="explore-back" onClick={() => setView(null)}>
+            <IconBack size={20} /> {t.explore.back}
+          </button>
+          {view === 'roulette' && <RouletteCard />}
+          {view === 'plans' && <Plans />}
+          {view === 'groups' && (
+            <>
+              <ZoneGroups openChat={openChat} />
+              {!Object.values(st.zoneGroups).some((z) => z.exp > now) && <p className="muted small explore-empty">{t.explore.groupsNone}</p>}
+            </>
+          )}
+          {view === 'spots' && <Spots />}
+          {view === 'board' && <Board openChat={openChat} />}
+        </>
+      ) : (
+        <>
+      <Welcome />
       <Availability />
-      <RouletteCard />
-      <Plans />
-      <ZoneGroups openChat={openChat} />
       <section>
         <h2 className="section-title">
           {L.inZone} <span className="count">{peers.length}</span>
@@ -104,8 +122,9 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
           </>
         )}
       </section>
-      <Spots />
-      <Board openChat={openChat} />
+      <Explore onOpen={setView} />
+        </>
+      )}
     </div>
   )
 }
@@ -472,6 +491,86 @@ function Availability() {
         )}
         <button className="ghost" onClick={() => setOpen(false)}>
           {t.common.cancel}
+        </button>
+      </div>
+    </section>
+  )
+}
+
+type ExploreView = 'roulette' | 'plans' | 'groups' | 'spots' | 'board'
+
+/**
+ * "Esplora": gli altri modi per incontrarsi, raccolti in riquadri compatti con il loro conteggio.
+ * Ognuno si apre al posto dell'elenco dei vicini, così la colonna resta ordinata.
+ */
+function Explore({ onOpen }: { onOpen: (v: ExploreView) => void }) {
+  const st = useSession()
+  const E = useI18n().t.explore
+  const now = Date.now()
+  if (st.status !== 'online') return null
+  const plans = new Set(st.plans.filter((p) => p.exp > now).map((p) => `${p.k}:${Math.round(p.at / 1_800_000)}`)).size
+  const groups = Object.values(st.zoneGroups).filter((z) => z.exp > now).length
+  const spots = st.spots.filter((x) => x.exp > now).length
+  const board = st.board.filter((p) => p.exp > now).length
+  const seeking = st.roulette && st.roulette.until > now
+  const tiles: { id: ExploreView; icon: React.ReactNode; tone: string; title: string; sub: string; n?: number; on?: boolean }[] = [
+    { id: 'roulette', icon: <IconDice size={20} />, tone: 'dice', title: E.roulette, sub: seeking ? E.rouletteOn : E.rouletteSub, on: !!seeking },
+    { id: 'plans', icon: <IconCalendar size={20} />, tone: 'plans', title: E.plans, sub: plans ? E.plansN(plans) : E.plansSub, n: plans },
+    { id: 'groups', icon: <IconGroup size={20} />, tone: 'groups', title: E.groups, sub: groups ? E.groupsN(groups) : E.groupsSub, n: groups },
+    { id: 'spots', icon: <IconPin size={20} />, tone: 'spots', title: E.spots, sub: spots ? E.spotsN(spots) : E.spotsSub, n: spots },
+    { id: 'board', icon: <IconBoard size={20} />, tone: 'board', title: E.board, sub: board ? E.boardN(board) : E.boardSub, n: board },
+  ]
+  return (
+    <section>
+      <h2 className="section-title">{E.title}</h2>
+      <div className="explore-grid">
+        {tiles.map((x) => (
+          <button key={x.id} className={`explore-tile ${x.on ? 'on' : ''}`} onClick={() => onOpen(x.id)}>
+            <span className={`action-icon ${x.tone}`} aria-hidden>
+              {x.icon}
+            </span>
+            <b>{x.title}</b>
+            <span>{x.sub}</span>
+            {!!x.n && <span className="explore-n">{x.n}</span>}
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+/** Primo accesso: tre righe per orientarsi, poi sparisce. */
+function Welcome() {
+  const W = useI18n().t.welcome
+  const [show, setShow] = useState(() => {
+    try {
+      return !localStorage.getItem('duepassiqui.welcomed')
+    } catch {
+      return false
+    }
+  })
+  if (!show) return null
+  return (
+    <section className="card welcome">
+      <h2>{W.title}</h2>
+      <ol>
+        {W.steps.map((s) => (
+          <li key={s}>{s}</li>
+        ))}
+      </ol>
+      <div className="actions">
+        <button
+          className="pill-btn tinted"
+          onClick={() => {
+            try {
+              localStorage.setItem('duepassiqui.welcomed', '1')
+            } catch {
+              /* ignora */
+            }
+            setShow(false)
+          }}
+        >
+          {W.ok}
         </button>
       </div>
     </section>

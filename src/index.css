@@ -1184,3 +1184,34 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
   .poster b { font-size: 22px; }
 }
 .actions.share-row { justify-content: center; }
+
+/* Esplora: gli altri modi per incontrarsi, in riquadri compatti */
+.explore-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.explore-tile {
+  position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left;
+  padding: 14px; border-radius: 20px; background: var(--surface); box-shadow: var(--shadow-1); min-height: 112px;
+  transition: transform 0.15s var(--ease);
+}
+.explore-tile:active { transform: scale(0.97); }
+.explore-tile.on { box-shadow: var(--shadow-1), 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent); }
+.explore-tile .action-icon { width: 34px; height: 34px; border-radius: 10px; margin-bottom: 6px; }
+.explore-tile b { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); }
+.explore-tile > span:not(.action-icon):not(.explore-n) { font-size: 13px; color: var(--text-2); line-height: 1.3; }
+.explore-n {
+  position: absolute; top: 12px; right: 12px; min-width: 22px; height: 22px; padding: 0 7px; border-radius: 999px;
+  display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--accent); color: var(--accent-ink);
+}
+.action-icon.plans { background: linear-gradient(145deg, #ff9f0a, #ff6b4f); }
+.action-icon.groups { background: linear-gradient(145deg, #0a84ff, #5e5ce6); }
+.action-icon.spots { background: linear-gradient(145deg, #ff375f, #bf5af2); }
+.action-icon.board { background: linear-gradient(145deg, #30d158, #34c759); }
+.explore-back {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 12px 0 6px;
+  border-radius: 999px; color: var(--accent); font-weight: 600; font-size: 15px;
+}
+.explore-back:hover { background: var(--accent-soft); }
+.explore-empty { margin: 0 4px; }
+.welcome h2 { font-size: 19px; }
+.welcome ol { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 15px; color: var(--text-2); line-height: 1.45; }
+.welcome .actions { margin-top: 12px; }
+.explore-tile:last-child:nth-child(odd) { grid-column: 1 / -1; min-height: 0; }

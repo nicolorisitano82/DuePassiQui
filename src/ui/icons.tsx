@@ -225,3 +225,19 @@ export const IconChevron = (p: P) => (
     <path d="m9.5 6 6 6-6 6" />
   </Svg>
 )
+
+/** Calendario: "Ci sarò". */
+export const IconCalendar = (p: P) => (
+  <Svg {...p}>
+    <rect x="4" y="5.5" width="16" height="14.5" rx="3.2" />
+    <path d="M4 10h16M8.5 3.5v4M15.5 3.5v4" />
+  </Svg>
+)
+
+/** Fumetto con righe: bacheca. */
+export const IconBoard = (p: P) => (
+  <Svg {...p}>
+    <path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4 3v-3H5A1.5 1.5 0 0 1 3.5 16V7A1.5 1.5 0 0 1 5 5.5Z" />
+    <path d="M7.5 10h9M7.5 13h6" />
+  </Svg>
+)
