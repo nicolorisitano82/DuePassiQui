@@ -217,6 +217,7 @@ export type GroupPayload =
   | { t: 'g-dec'; gid: string } // invito rifiutato
   | { t: 'g-mem'; gid: string; name: string; v: number; admin: string; members: GroupMember[]; ev?: number } // elenco membri (admin → tutti); ev: evento, fine (ms)
   | { t: 'g-leave'; gid: string } // esco dal gruppo (→ tutti)
+  | { t: 'g-end'; gid: string } // chi gestisce il gruppo lo elimina (→ tutti)
   | { t: 'g-c'; gid: string; c: ContentPayload } // contenuto (→ tutti)
   | { t: 'g-ack'; gid: string; mid: string } // contenuto ricevuto (→ autore)
   | { t: 'g-got'; gid: string; mid: string } // file scaricato (→ autore)
@@ -418,6 +419,7 @@ export function decodePayload(content: string): Payload | null {
       return { t: 'g-join', gid: c.gid, n: cleanNick(c.n), ib: cleanInbox(c.ib) }
     case 'g-dec':
     case 'g-leave':
+    case 'g-end':
       return isHex64(c.gid) ? { t: c.t, gid: c.gid } : null
     case 'g-ack':
     case 'g-got':

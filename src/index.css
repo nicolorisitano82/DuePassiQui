@@ -1208,11 +1208,10 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 }
 .poster-foot { margin: auto 0 9mm; font-size: 15px; color: #6e6e73; }
 @media print {
-  @page { size: A4; margin: 0; }
-  html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
-  body * { visibility: hidden !important; }
-  .poster, .poster * { visibility: visible !important; }
-  .poster { display: flex !important; position: fixed; top: 0; left: 0; }
+  @page { size: A4 portrait; margin: 0; }
+  html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; height: auto !important; overflow: visible !important; }
+  body > :not(.poster) { display: none !important; }
+  .poster { display: flex !important; position: static; page-break-inside: avoid; break-inside: avoid; }
 }
 .actions.share-row { justify-content: center; }
 

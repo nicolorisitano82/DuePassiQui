@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useMemo, useState } from 'react'
 import { useI18n } from '../i18n'
 import { session, type Plan } from '../lib/session'
@@ -118,31 +119,34 @@ export function EventQrSheet({ gid, onClose }: { gid: string; onClose: () => voi
       <button className="pill-btn print-btn" onClick={() => window.print()}>
         {E.print}
       </button>
-      {/* Locandina A4: visibile solo in stampa */}
-      <div className="poster" aria-hidden>
-        <div className="poster-top">
-          <div className="poster-brand">
-            <img src="./icon.svg" alt="" width="44" height="44" />
-            DuePassiQui
+      {/* Locandina A4: visibile solo in stampa, fuori dal pannello (che la sposterebbe e taglierebbe) */}
+      {createPortal(
+        <div className="poster" aria-hidden>
+          <div className="poster-top">
+            <div className="poster-brand">
+              <img src="./icon.svg" alt="" width="44" height="44" />
+              DuePassiQui
+            </div>
+            <div className="poster-kicker">{E.posterKicker}</div>
+            <h1>{name}</h1>
+            {end && <div className="poster-time">{E.posterUntil(end)}</div>}
           </div>
-          <div className="poster-kicker">{E.posterKicker}</div>
-          <h1>{name}</h1>
-          {end && <div className="poster-time">{E.posterUntil(end)}</div>}
-        </div>
-        <div className="poster-qr">
-          <div className="poster-scan">{E.posterScan}</div>
-          <Qr text={url} size={560} />
-        </div>
-        <ol className="poster-steps">
-          {E.posterSteps.map((s, i) => (
-            <li key={i}>
-              <b>{i + 1}</b>
-              <span>{s}</span>
-            </li>
-          ))}
-        </ol>
-        <p className="poster-foot">{E.posterFoot}</p>
-      </div>
+          <div className="poster-qr">
+            <div className="poster-scan">{E.posterScan}</div>
+            <Qr text={url} size={560} />
+          </div>
+          <ol className="poster-steps">
+            {E.posterSteps.map((s, i) => (
+              <li key={i}>
+                <b>{i + 1}</b>
+                <span>{s}</span>
+              </li>
+            ))}
+          </ol>
+          <p className="poster-foot">{E.posterFoot}</p>
+        </div>,
+        document.body,
+      )}
     </Sheet>
   )
 }

@@ -277,7 +277,7 @@ export type RoomMsg = { id: string; pubkey: string; nick: string; text: string; 
 export type Reputation = { count: number; known: number; at: number }
 
 export type BoardPost = { id: string; pubkey: string; nick: string; text: string; at: number; exp: number }
-export type ZoneGroup = { gid: string; name: string; admin: string; count: number; at: number; exp: number; inbox: string[] }
+export type ZoneGroup = { id: string; gid: string; name: string; admin: string; count: number; at: number; exp: number; inbox: string[] }
 
 /**
  * Avvicinamento: entrambi accettano, poi ognuno manda la propria posizione ogni ~10 s per 15 min.
@@ -462,6 +462,10 @@ class Session {
   private zoneDelSub: { close: () => void } | null = null
   private hiddenPosts = new Set<string>()
   private ogAnnouncedAt = new Map<string, number>()
+  /** Annunci dei miei gruppi aperti (per cancellarli se elimino il gruppo). */
+  private ogEventIds = new Map<string, string[]>()
+  /** Gruppi aperti eliminati: si ignorano gli annunci precedenti. */
+  private closedOg = new Map<string, number>()
   private inboxSub: { close: () => void } | null = null
   private timers: number[] = []
   private seen = new Set<string>()
@@ -3058,10 +3062,33 @@ class Session {
         Math.floor(now / 1000) + OPEN_GROUP_TTL_S,
       )
       if (ev) {
+        this.ogEventIds.set(c.pubkey, [...(this.ogEventIds.get(c.pubkey) ?? []), ev.id].slice(-20))
         this.publishZone(ev)
         this.onZone(ev)
       }
     }
+  }
+
+  /** Tolgo dalla zona un mio gruppo aperto: annuncio "chiuso" (più recente) e cancellazione NIP-09 degli annunci. */
+  private unannounceOpenGroup(gid: string) {
+    this.ogAnnouncedAt.delete(gid)
+    const ids = this.ogEventIds.get(gid) ?? []
+    this.ogEventIds.delete(gid)
+    const closed = this.zoneEvent({ type: 'og', gid, closed: true }, Math.floor(Date.now() / 1000) + OPEN_GROUP_TTL_S)
+    if (closed) {
+      this.publishZone(closed)
+      this.onZone(closed)
+    }
+    if (ids.length && this.sk) {
+      const del = finalizeEvent(
+        { kind: 5, created_at: Math.floor(Date.now() / 1000), tags: [...ids.map((id) => ['e', id]), ['k', String(KIND_ZONE)]], content: '' },
+        this.sk,
+      )
+      this.publishZone(del)
+    }
+    const zoneGroups = { ...this.state.zoneGroups }
+    delete zoneGroups[gid]
+    this.set({ zoneGroups })
   }
 
   /** Chiedo di entrare in un gruppo aperto della zona. */
@@ -3153,12 +3180,22 @@ class Session {
         exp: exp * 1000, ib: cleanInbox(c.ib),
       }
       this.set({ plans: [...this.state.plans, plan].filter((p) => p.exp > Date.now()).sort((a, b) => a.at - b.at).slice(0, 200) })
+    } else if (c.type === 'og' && typeof c.gid === 'string' && /^[0-9a-f]{64}$/.test(c.gid) && c.closed === true) {
+      // Gruppo eliminato da chi lo gestisce: sparisce dalla zona e non torna con annunci più vecchi.
+      const prev = this.state.zoneGroups[c.gid]
+      this.closedOg.set(c.gid, ev.created_at * 1000)
+      if (prev && prev.admin === ev.pubkey) {
+        const zoneGroups = { ...this.state.zoneGroups }
+        delete zoneGroups[c.gid]
+        this.set({ zoneGroups })
+      }
     } else if (c.type === 'og' && typeof c.gid === 'string' && /^[0-9a-f]{64}$/.test(c.gid) && typeof c.name === 'string') {
+      if ((this.closedOg.get(c.gid) ?? 0) >= ev.created_at * 1000) return
       const name = cleanGroupName(c.name)
       const count = typeof c.count === 'number' ? Math.max(1, Math.min(MAX_GROUP_MEMBERS, Math.floor(c.count))) : 1
       const prev = this.state.zoneGroups[c.gid]
       if (!name || (prev && prev.at >= ev.created_at * 1000)) return
-      const z: ZoneGroup = { gid: c.gid, name, admin: ev.pubkey, count, at: ev.created_at * 1000, exp: exp * 1000, inbox: cleanInbox(c.ib) }
+      const z: ZoneGroup = { id: ev.id, gid: c.gid, name, admin: ev.pubkey, count, at: ev.created_at * 1000, exp: exp * 1000, inbox: cleanInbox(c.ib) }
       this.set({ zoneGroups: { ...this.state.zoneGroups, [c.gid]: z } })
     }
   }
@@ -3171,6 +3208,12 @@ class Session {
     if (plans.length !== this.state.plans.length) this.set({ plans })
     const trips = this.state.trips.filter((t) => !(ids.includes(t.id) && t.pubkey === ev.pubkey))
     if (trips.length !== this.state.trips.length) this.set({ trips })
+    const gone = Object.values(this.state.zoneGroups).filter((z) => ids.includes(z.id) && z.admin === ev.pubkey)
+    if (gone.length) {
+      const zoneGroups = { ...this.state.zoneGroups }
+      gone.forEach((z) => delete zoneGroups[z.gid])
+      this.set({ zoneGroups })
+    }
   }
 
   /** Toglie dalla bacheca e dai gruppi in zona ciò che è scaduto. */
@@ -3396,6 +3439,22 @@ class Session {
     this.set({ convs })
   }
 
+  /** Chi gestisce il gruppo (o l'evento) lo elimina: lo dice a tutti, lo toglie dalla zona e dalla lista. */
+  deleteGroup(gid: string) {
+    const c = this.state.convs[gid]
+    const g = c?.group
+    if (!c || !g || g.admin !== this.pk) return
+    this.cancelOutbox(gid)
+    this.groupCalls.endGroup(gid)
+    this.disco.endGroup(gid)
+    const to = [...new Set([...this.otherMembers(c), ...g.invited.map((m) => m.pk)])]
+    this.toMembers(c, { t: 'g-end', gid }, to)
+    if (g.open) this.unannounceOpenGroup(gid)
+    const convs = { ...this.state.convs }
+    delete convs[gid]
+    this.set({ convs })
+  }
+
   /** L'admin toglie un membro (o ritira un invito). */
   removeFromGroup(gid: string, pk: string) {
     const c = this.state.convs[gid]
@@ -3542,6 +3601,21 @@ class Session {
           if (p.admin !== g.admin && p.admin !== this.pk) this.sys(p.gid, T.newAdmin(p.members.find((m) => m.pk === p.admin)?.n ?? '—'))
         }
         this.updateConv(p.gid, { profile: { ...c.profile, nick: p.name }, group: { ...g, v: p.v, admin: p.admin, members: p.members, ...(p.ev ? { event: p.ev } : {}) } })
+        return
+      }
+      case 'g-end': {
+        if (!g || from !== g.admin || from === this.pk) return
+        this.cancelOutbox(p.gid)
+        this.groupCalls.endGroup(p.gid)
+        this.disco.endGroup(p.gid)
+        if (c.status !== 'active') {
+          const convs = { ...this.state.convs }
+          delete convs[p.gid]
+          this.set({ convs })
+          return
+        }
+        this.updateConv(p.gid, { status: 'closed' })
+        this.sys(p.gid, g.event ? T.eventDeleted : T.groupDeleted)
         return
       }
       case 'g-leave': {

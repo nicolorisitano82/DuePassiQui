@@ -226,6 +226,11 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
                 <button className="danger" onClick={() => session.leaveGroup(pubkey)}>
                   {G.leave}
                 </button>
+                {group.admin === session.me && active && (
+                  <button className="danger" onClick={() => confirm(G.deleteConfirm) && session.deleteGroup(pubkey)}>
+                    {group.event ? G.deleteEvent : G.delete}
+                  </button>
+                )}
               </>
             ) : (
               <>
