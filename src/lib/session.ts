@@ -79,6 +79,7 @@ import {
   type Profile,
 } from './protocol'
 import { probeRelays, rankRelays } from './relays'
+import { fastReconnect, healRelays } from './relayHealth'
 import { Calls } from './calls'
 import { GroupCalls } from './groupCalls'
 import { SilentDisco } from './disco'
@@ -779,6 +780,7 @@ class Session {
     this.prepareTicket(epoch)
     this.loadSafeLink()
     this.pool = new SimplePool({ enablePing: true, enableReconnect: true })
+    fastReconnect(this.pool)
     this.seen = new Set(saved?.seen ?? [])
     this.leftAt.clear()
     this.inboxOf.clear()
@@ -817,6 +819,7 @@ class Session {
     window.addEventListener('pagehide', this.onPageHide)
     document.addEventListener('visibilitychange', this.onVisibility)
     window.addEventListener('online', this.resume)
+    window.addEventListener('pageshow', this.onPageShow)
 
     this.timers.push(
       window.setInterval(() => this.publishPresence(), PRESENCE_INTERVAL_MS),
@@ -901,6 +904,7 @@ class Session {
     window.removeEventListener('pagehide', this.onPageHide)
     document.removeEventListener('visibilitychange', this.onVisibility)
     window.removeEventListener('online', this.resume)
+    window.removeEventListener('pageshow', this.onPageShow)
     this.outbox.forEach((o) => clearTimeout(o.timer))
     this.outbox.clear()
     this.gOutbox.forEach((o) => clearTimeout(o.timer))
@@ -987,8 +991,16 @@ class Session {
     else if (this.hiddenAt && Date.now() - this.hiddenAt > RESUME_AFTER_HIDDEN_MS) this.resume()
   }
 
+  /** Pagina ripristinata dalla cache del browser (iOS lo fa con le app sulla schermata Home). */
+  private onPageShow = (e: PageTransitionEvent) => {
+    if (e.persisted) this.resume()
+  }
+
   private resume = () => {
     if (!this.pool || !this.pk) return
+    // Connessioni morte durante il background (frequente con l'app sulla schermata Home):
+    // riaperte subito invece di aspettare il ping; le sottoscrizioni ripartono da sole.
+    void healRelays(this.pool)
     this.subscribeInbox()
     if (this.state.cell) {
       this.subscribePresence()
