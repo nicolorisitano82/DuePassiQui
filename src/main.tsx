@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { registerSW } from 'virtual:pwa-register'
 import './index.css'
 import App from './App.tsx'
+import { Guard } from './ui/Guard'
 import { initSite } from './ui/site'
 import { tr } from './i18n'
 import { startNotifications } from './lib/notify'
@@ -32,5 +33,7 @@ if (!guard) {
 }
 
 createRoot(document.getElementById('root')!).render(
-  <StrictMode>{guard ? <GuardPage sk={guard.sk} nick={guard.nick} /> : <App />}</StrictMode>,
+  <StrictMode>
+    <Guard>{guard ? <GuardPage sk={guard.sk} nick={guard.nick} /> : <App />}</Guard>
+  </StrictMode>,
 )

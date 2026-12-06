@@ -1352,3 +1352,11 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 .constellation-actions { display: flex; gap: 8px; }
 .constellation-actions .pill-btn { background: rgba(255, 255, 255, 0.14); color: #fff; }
 .constellation-bottom small { opacity: 0.6; font-size: 12px; }
+
+/* Contenitore di errore (ui/Guard.tsx): al posto della pagina bianca. */
+.crash { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; padding: 32px 20px; }
+.crash.full { min-height: 100dvh; background: var(--bg, #f5f5f7); }
+.main > .crash { flex: 1; }
+.crash-title { font-weight: 700; font-size: 1.1rem; margin: 0; }
+.crash p { max-width: 34ch; margin: 0; }
+.crash-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; justify-content: center; }

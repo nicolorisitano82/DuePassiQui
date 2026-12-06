@@ -34,6 +34,13 @@ const it = {
     voice: 'Messaggio vocale',
     edit: 'Cambia',
   },
+  crash: {
+    title: 'Qualcosa non ha funzionato',
+    text: 'Questa parte dell’app si è bloccata. Chat e connessioni sono al sicuro: puoi riprovare.',
+    retry: 'Riprova',
+    back: 'Indietro',
+    reload: 'Ricarica l’app',
+  },
   app: {
     pickChat: 'Scegli una chat o scrivi a qualcuno nella tua zona.',
     multiChat: 'Puoi tenere aperte più chat: resti visibile a tutti finché sei attivo.',
@@ -936,6 +943,13 @@ const en: Dict = {
     cancel: 'Cancel',
     voice: 'Voice message',
     edit: 'Change',
+  },
+  crash: {
+    title: 'Something went wrong',
+    text: 'This part of the app got stuck. Your chats and connections are safe: you can try again.',
+    retry: 'Try again',
+    back: 'Back',
+    reload: 'Reload the app',
   },
   app: {
     pickChat: 'Pick a chat or message someone in your area.',

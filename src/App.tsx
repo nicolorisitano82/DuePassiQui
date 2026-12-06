@@ -14,6 +14,7 @@ import { Setup } from './ui/Setup'
 import { Badge, ConvBadge, convPreview, lastMessage, memberNick, pendingElsewhere, useSession, useWide } from './ui/common'
 import { tr, useI18n } from './i18n'
 import { OPEN_EVENT, openFromUrl } from './lib/notify'
+import { Guard } from './ui/Guard'
 
 type Toast = { id: number; pubkey: string; nick: string; text: string }
 export type Tab = 'peers' | 'chats' | 'profile'
@@ -96,30 +97,35 @@ export default function App() {
     return (
       <div className="app">
         {header}
-        <Setup />
+        <Guard area>
+          <Setup />
+        </Guard>
       </div>
     )
   }
 
   const toastLayer = (
     <>
-      <Toasts toasts={toasts.list} onOpen={(pk) => (toasts.dismissFor(pk), setChat(pk))} />
-      <CallScreen />
-      <GroupCallScreen />
-      <SafeOverlay openChat={setChat} />
-      <DiscoAudio />
-      <LightOverlay />
+      <Guard silent><Toasts toasts={toasts.list} onOpen={(pk) => (toasts.dismissFor(pk), setChat(pk))} /></Guard>
+      <Guard silent><CallScreen /></Guard>
+      <Guard silent><GroupCallScreen /></Guard>
+      <Guard silent><SafeOverlay openChat={setChat} /></Guard>
+      <Guard silent><DiscoAudio /></Guard>
+      <Guard silent><LightOverlay /></Guard>
     </>
   )
 
-  const tabContent =
-    tab === 'peers' ? (
-      <PeersTab openChat={setChat} />
-    ) : tab === 'chats' ? (
-      <ChatsTab openChat={setChat} selected={chat} />
-    ) : (
-      <ProfileTab />
-    )
+  const tabContent = (
+    <Guard area resetKey={tab}>
+      {tab === 'peers' ? (
+        <PeersTab openChat={setChat} />
+      ) : tab === 'chats' ? (
+        <ChatsTab openChat={setChat} selected={chat} />
+      ) : (
+        <ProfileTab />
+      )}
+    </Guard>
+  )
   const tabBar = <TabBar tab={tab} onTab={goTab} chatOpen={wide ? null : chat} />
 
   // Schermo largo: colonna con tab a sinistra, chat aperta a destra.
@@ -135,7 +141,9 @@ export default function App() {
           {/* Su schermo largo il banner sta in cima alla colonna principale: c'è spazio per il 728×90. */}
           <AdBanner className="ad-top" />
           {chat ? (
-            <Chat key={chat} pubkey={chat} back={back} openChat={setChat} goTab={goTab} wide />
+            <Guard area resetKey={chat} onBack={back}>
+              <Chat key={chat} pubkey={chat} back={back} openChat={setChat} goTab={goTab} wide />
+            </Guard>
           ) : (
             <div className="placeholder">
               <div className="pulse" />
@@ -153,7 +161,9 @@ export default function App() {
   return (
     <>
       {chat ? (
-        <Chat key={chat} pubkey={chat} back={back} openChat={setChat} goTab={goTab} />
+        <Guard area resetKey={chat} onBack={back}>
+          <Chat key={chat} pubkey={chat} back={back} openChat={setChat} goTab={goTab} />
+        </Guard>
       ) : (
         <div className="app with-tabs">
           {header}

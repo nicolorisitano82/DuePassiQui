@@ -101,6 +101,22 @@ import { KIND_SPOT, MAX_SPOT, SPOT_EVERY_MS, SPOT_MAX_DAYS, SPOT_POW, MAX_EVENT_
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { KIND_VOUCH, REP_CACHE_MS, TICKET_REQUIRED_FROM, VOUCH_NS, VOUCH_POW } from './config'
 
+/**
+ * Gestore di eventi dai relay protetto: un evento malformato o un errore nel gestirlo (anche
+ * asincrono) si scarta senza interrompere la sottoscrizione né gli altri eventi.
+ */
+function safeEv(what: string, fn: (ev: NostrEvent) => unknown) {
+  const report = (e: unknown) => console.warn(`[DuePassiQui] evento ${what} scartato`, e)
+  return (ev: NostrEvent) => {
+    try {
+      const r = fn(ev)
+      if (r instanceof Promise) r.catch(report)
+    } catch (e) {
+      report(e)
+    }
+  }
+}
+
 // ---------- Stato ----------
 
 export type Delivery = 'sending' | 'sent' | 'delivered' | 'failed'
@@ -617,7 +633,14 @@ class Session {
   getState = () => this.state
   private set(patch: Partial<State>) {
     this.state = { ...this.state, ...patch }
-    this.listeners.forEach((fn) => fn())
+    // Un ascoltatore in errore (interfaccia, notifiche) non deve fermare gli altri né chi aggiorna.
+    this.listeners.forEach((fn) => {
+      try {
+        fn()
+      } catch (e) {
+        console.error('[DuePassiQui] ascoltatore', e)
+      }
+    })
     if (patch.convs || patch.blocked) this.scheduleSave()
   }
 
@@ -1078,7 +1101,7 @@ class Session {
         '#g': areaOf(this.state.cell, this.state.radius, listenPrecision(this.state.radius)),
         '#t': [APP_TAG],
       },
-      { onevent: (ev) => this.onPresence(ev) },
+      { onevent: safeEv('presence', (ev) => this.onPresence(ev)) },
     )
     this.subscribeReports()
     this.subscribeZone()
@@ -1203,7 +1226,7 @@ class Session {
     this.inboxSub = this.pool.subscribe(
       this.state.net.inbox,
       { kinds: [1059], '#p': [this.pk] },
-      { onevent: (ev) => this.onWrap(ev) },
+      { onevent: safeEv('wrap', (ev) => this.onWrap(ev)) },
     )
   }
 
@@ -1255,7 +1278,13 @@ class Session {
     const from = rumor.pubkey
     if (from === this.pk || this.isBlocked(from)) return
     const payload = decodePayload(rumor.content)
-    if (payload) this.onPayload(from, payload)
+    if (!payload) return
+    // Un messaggio che manda in errore il gestore si scarta: la coda dei messaggi non si ferma.
+    try {
+      this.onPayload(from, payload)
+    } catch (e) {
+      console.warn('[DuePassiQui] messaggio scartato', e)
+    }
   }
 
   private onPayload(from: string, p: Payload, trustChecked = false) {
@@ -2176,7 +2205,7 @@ class Session {
     this.roomSub = this.pool.subscribe(
       uniq([...this.state.net.listen, ...this.state.net.presence]),
       { kinds: [KIND_ROOM], '#x': [...byTag.keys()], since: Math.floor(Date.now() / 1000) - ROOM_TTL_S },
-      { onevent: (ev) => void this.onRoom(ev, byTag) },
+      { onevent: safeEv('room', (ev) => this.onRoom(ev, byTag)) },
     )
   }
 
@@ -2240,7 +2269,7 @@ class Session {
     this.tripSub = this.pool.subscribe(
       uniq([...this.state.net.listen, ...this.state.net.presence]),
       { kinds: [KIND_ZONE], '#t': ['dpq-trip'], '#g': [p4, ...ngeohash.neighbors(p4)], since: Math.floor(Date.now() / 1000) - TRIP_AHEAD_DAYS * 86400 },
-      { onevent: (ev) => this.onZone(ev) },
+      { onevent: safeEv('zone', (ev) => this.onZone(ev)) },
     )
   }
 
@@ -2353,7 +2382,7 @@ class Session {
     this.spotSub = this.pool.subscribe(
       uniq([...this.state.net.listen, ...this.state.net.presence]),
       { kinds: [KIND_SPOT], '#x': [...byTag.keys()] },
-      { onevent: (ev) => void this.onSpot(ev, byTag) },
+      { onevent: safeEv('spot', (ev) => this.onSpot(ev, byTag)) },
     )
   }
 
@@ -3302,12 +3331,12 @@ class Session {
     this.zoneSub = this.pool.subscribe(
       this.state.net.listen,
       { kinds: [KIND_ZONE], '#t': [APP_TAG], '#g': areas, since },
-      { onevent: (ev) => this.onZone(ev) },
+      { onevent: safeEv('zone', (ev) => this.onZone(ev)) },
     )
     this.zoneDelSub = this.pool.subscribe(
       this.state.net.listen,
       { kinds: [5], '#k': [String(KIND_ZONE)], since },
-      { onevent: (ev) => this.onZoneDelete(ev) },
+      { onevent: safeEv('zone-del', (ev) => this.onZoneDelete(ev)) },
     )
   }
 
@@ -3472,7 +3501,7 @@ class Session {
     this.reportSub = this.pool.subscribe(
       this.state.net.listen,
       { kinds: [KIND_REPORT], '#t': [APP_TAG], '#g': areas, since: Math.floor(Date.now() / 1000) - REPORT_TTL_S },
-      { onevent: (ev) => this.onReport(ev) },
+      { onevent: safeEv('report', (ev) => this.onReport(ev)) },
     )
   }
 
