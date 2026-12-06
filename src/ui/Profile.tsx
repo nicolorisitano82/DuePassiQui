@@ -10,6 +10,7 @@ import { setDevicePref } from '../lib/media'
 import { DevicePicker } from './Devices'
 import { TrustSettings } from './Trust'
 import { ConstellationCard } from './Constellation'
+import { openTour } from './Tour'
 
 const host = (u: string) => u.replace('wss://', '')
 
@@ -121,6 +122,9 @@ export function ProfileTab() {
           {L.deactivate}
         </button>
       </section>
+      <button className="pill-btn tour-again" onClick={openTour}>
+        {t.tour.again}
+      </button>
       <LegalLinks />
     </div>
   )

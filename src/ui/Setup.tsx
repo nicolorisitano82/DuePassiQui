@@ -7,6 +7,7 @@ import { LangPicker, RadiusPicker, useSession } from './common'
 import { LegalLinks } from './Profile'
 import { AdBanner } from './site'
 import { acceptTerms, termsAccepted } from '../lib/terms'
+import { openTour } from './Tour'
 
 export function Setup() {
   const st = useSession()
@@ -139,6 +140,9 @@ export function Setup() {
           <li>{L.how6}</li>
           <li>{L.how7}</li>
         </ul>
+        <button className="pill-btn tour-again" onClick={openTour}>
+          {t.tour.again}
+        </button>
       </section>
 
       <div className="lang-row">

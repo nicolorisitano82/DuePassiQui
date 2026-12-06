@@ -15,6 +15,7 @@ import { Badge, ConvBadge, convPreview, lastMessage, memberNick, pendingElsewher
 import { tr, useI18n } from './i18n'
 import { OPEN_EVENT, openFromUrl } from './lib/notify'
 import { Guard } from './ui/Guard'
+import { Tour } from './ui/Tour'
 
 type Toast = { id: number; pubkey: string; nick: string; text: string }
 export type Tab = 'peers' | 'chats' | 'profile'
@@ -100,6 +101,9 @@ export default function App() {
         <Guard area>
           <Setup />
         </Guard>
+        <Guard silent>
+          <Tour />
+        </Guard>
       </div>
     )
   }
@@ -112,6 +116,7 @@ export default function App() {
       <Guard silent><SafeOverlay openChat={setChat} /></Guard>
       <Guard silent><DiscoAudio /></Guard>
       <Guard silent><LightOverlay /></Guard>
+      <Guard silent><Tour /></Guard>
     </>
   )
 

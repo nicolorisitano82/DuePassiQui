@@ -453,6 +453,19 @@ const it = {
     boardSub: 'Scrivi qualcosa',
     boardN: (n: number) => (n === 1 ? '1 messaggio' : `${n} messaggi`),
   },
+  tour: {
+    label: 'Come funziona',
+    skip: 'Salta',
+    next: 'Avanti',
+    start: 'Inizia',
+    again: 'Rivedi la guida',
+    slides: [
+      { title: 'Chi c’è qui, adesso', text: 'Vedi le persone disponibili vicino a te. Nessuno sa dove sei: esce solo la zona, circa 1 km.' },
+      { title: 'Prima si chiede', text: 'Tocca «Vorrei parlarti». Se l’altra persona accetta si apre una chat cifrata: messaggi, foto e chiamate.' },
+      { title: 'Tanti modi per incontrarsi', text: 'In «Esplora»: chat a sorpresa, gruppi ed eventi, tracce, bacheca e Rientro sicuro.' },
+      { title: 'Niente account', text: 'Scegli un nickname e attivati. Quando ti disattivi l’identità temporanea sparisce.' },
+    ],
+  },
   welcome: {
     title: 'Ciao! Ecco come funziona',
     steps: [
@@ -1366,6 +1379,19 @@ const en: Dict = {
     board: 'Board',
     boardSub: 'Write something',
     boardN: (n: number) => (n === 1 ? '1 message' : `${n} messages`),
+  },
+  tour: {
+    label: 'How it works',
+    skip: 'Skip',
+    next: 'Next',
+    start: 'Get started',
+    again: 'See the guide again',
+    slides: [
+      { title: 'Who’s here, right now', text: 'See people available near you. Nobody knows where you are: only your area goes out, about 1 km.' },
+      { title: 'Ask first', text: 'Tap «Let’s talk». If they accept, an encrypted chat opens: messages, photos and calls.' },
+      { title: 'Many ways to meet', text: 'In «Explore»: surprise chats, groups and events, traces, the board and Safe walk home.' },
+      { title: 'No account', text: 'Pick a nickname and go live. When you deactivate, your temporary identity is gone.' },
+    ],
   },
   welcome: {
     title: "Hi! Here's how it works",
