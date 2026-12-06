@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useI18n } from '../i18n'
 import { session } from '../lib/session'
-import { DISCO_MAX_LISTENERS, canCaptureAudio } from '../lib/disco'
+import { DISCO_MAX_LISTENERS, canCaptureAudio, captureAudioLikely } from '../lib/disco'
 import { BEAT_MS, PALETTES, lightColor, lightwave } from '../lib/lightwave'
 import type { LightMode } from '../lib/protocol'
 import { memberNick, useSession } from './common'
@@ -31,6 +31,7 @@ export function DiscoBar({ gid }: { gid: string }) {
         <span className="grow">
           <b>{s.title || D.dj}</b>
           <span>{D.listeners(s.listeners.length, DISCO_MAX_LISTENERS)}</span>
+          {s.source === 'device' && <LiveLevel />}
         </span>
         {s.source === 'files' && (
           <>
@@ -83,6 +84,39 @@ export function DiscoBar({ gid }: { gid: string }) {
   )
 }
 
+/**
+ * DJ con l'audio del dispositivo: barra del livello del suono condiviso. Se resta muta per un
+ * po', avvisa (musica in pausa, o scelta una finestra senza audio).
+ */
+function LiveLevel() {
+  const D = useI18n().t.disco
+  const bar = useRef<HTMLElement>(null)
+  const [silent, setSilent] = useState(false)
+  useEffect(() => {
+    let raf = 0
+    let quietSince = Date.now()
+    let wasSilent = false
+    const tick = () => {
+      const v = disco.level()
+      if (bar.current) bar.current.style.transform = `scaleX(${Math.max(0.02, v)})`
+      if (v > 0.02) quietSince = Date.now()
+      const now = Date.now() - quietSince > 5_000
+      if (now !== wasSilent) setSilent((wasSilent = now))
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [])
+  return (
+    <>
+      <span className="disco-level" aria-hidden>
+        <i ref={bar} />
+      </span>
+      {silent && <span className="disco-silent">{D.silent}</span>}
+    </>
+  )
+}
+
 /** DJ: scelta dei brani (file audio del telefono) e avvio. */
 export function DiscoSheet({ gid, onClose }: { gid: string; onClose: () => void }) {
   const D = useI18n().t.disco
@@ -93,8 +127,11 @@ export function DiscoSheet({ gid, onClose }: { gid: string; onClose: () => void 
     setErr('')
     const r = await disco.startCapture(gid, D.deviceTitle)
     if (r === 'ok') onClose()
-    else if (r === 'noaudio') setErr(D.noAudio)
+    else if (r === 'noaudio') setErr(captureAudioLikely() ? D.noAudio : D.noAudioBrowser)
+    else if (r === 'system') setErr(D.noPermission)
+    else if (r === 'error') setErr(D.captureFailed)
   }
+  const errRef = useCallback((el: HTMLParagraphElement | null) => el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), [])
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet group-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={D.title}>
@@ -105,8 +142,12 @@ export function DiscoSheet({ gid, onClose }: { gid: string; onClose: () => void 
             <button className="pill-btn tinted disco-pick" onClick={() => void capture()}>
               {D.device}
             </button>
-            <p className="muted small">{D.deviceHint}</p>
-            {err && <p className="error">{err}</p>}
+            <p className="muted small">{captureAudioLikely() ? D.deviceHint : D.deviceBrowser}</p>
+            {err && (
+              <p className="error" role="alert" ref={errRef} key={err}>
+                {err}
+              </p>
+            )}
             <div className="field-label">{D.orFiles}</div>
           </>
         )}

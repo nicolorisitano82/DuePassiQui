@@ -50,6 +50,33 @@ type Deps = {
 /** Catturare l'audio del dispositivo (scheda del browser o sistema) è possibile sui computer, non sui telefoni. */
 export const canCaptureAudio = () => typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia
 
+/**
+ * Il browser condivide anche l'audio? Solo quelli basati su Chromium (Chrome, Edge, Brave, Opera)
+ * da computer; Safari e Firefox condividono solo il video, i telefoni nulla.
+ */
+export function captureAudioLikely(): boolean {
+  if (!canCaptureAudio()) return false
+  const nav = navigator as Navigator & { userAgentData?: { brands?: { brand: string }[]; mobile?: boolean } }
+  const ua = nav.userAgentData
+  if (ua) return !ua.mobile && !!ua.brands?.some((b) => /Chromium|Google Chrome|Microsoft Edge/i.test(b.brand))
+  return /Chrome\//.test(navigator.userAgent) && !/Mobile|Android/i.test(navigator.userAgent)
+}
+
+/** Esito della richiesta di condividere l'audio. */
+export type CaptureResult = 'ok' | 'cancel' | 'noaudio' | 'system' | 'error'
+
+const getDisplay = (o: DisplayMediaStreamOptions) => navigator.mediaDevices.getDisplayMedia(o)
+
+function captureError(e: unknown): CaptureResult {
+  const err = e as DOMException
+  if (err?.name === 'NotAllowedError') {
+    // "Permission denied by system": macOS non ha dato al browser la registrazione dello schermo.
+    return /system/i.test(err.message ?? '') ? 'system' : 'cancel'
+  }
+  if (err?.name === 'AbortError' && /system/i.test(err.message ?? '')) return 'system'
+  return 'error'
+}
+
 const randomHex = (n: number) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, '0')).join('')
 
 /** Opus stereo a 128 kbit/s: la musica, non la voce. */
@@ -76,6 +103,9 @@ export class SilentDisco {
   private audio: HTMLAudioElement | null = null
   private out: MediaStream | null = null
   private urls: string[] = []
+  // DJ con l'audio del dispositivo: la condivisione completa (video spento) e il misuratore
+  private capture: MediaStream | null = null
+  private meter: { ctx: AudioContext; an: AnalyserNode; buf: Float32Array<ArrayBuffer> } | null = null
 
   constructor(d: Deps) {
     this.d = d
@@ -135,36 +165,78 @@ export class SilentDisco {
    * Così si può fare il DJ con qualunque cosa suoni sul computer (Spotify, YouTube…).
    * Restituisce false se annullato o se la scelta non aveva audio.
    */
-  async startCapture(gid: string, title: string): Promise<'ok' | 'cancel' | 'noaudio'> {
-    if (this.state) return 'cancel'
+  async startCapture(gid: string, title: string): Promise<CaptureResult> {
+    if (this.state) this.stop() // una silent disco precedente rimasta aperta non deve bloccare
     let s: MediaStream
     try {
-      s = await navigator.mediaDevices.getDisplayMedia({
+      s = await getDisplay({
         video: true,
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
         // Chrome: propone anche l'audio di sistema e non solo le schede.
         systemAudio: 'include',
       } as DisplayMediaStreamOptions)
-    } catch {
-      return 'cancel'
+    } catch (e) {
+      const err = e as DOMException
+      // Opzioni non capite da questo browser: si riprova con le richieste di base.
+      if (err?.name === 'TypeError' || err?.name === 'NotSupportedError' || err?.name === 'OverconstrainedError') {
+        try {
+          s = await getDisplay({ video: true, audio: true })
+        } catch (e2) {
+          return captureError(e2)
+        }
+      } else return captureError(e)
     }
-    s.getVideoTracks().forEach((t) => t.stop())
     const audio = s.getAudioTracks()
-    if (!audio.length) return 'noaudio'
+    const video = s.getVideoTracks()
+    if (!audio.length) {
+      s.getTracks().forEach((t) => t.stop())
+      return 'noaudio'
+    }
+    // Il video non viene inviato ma resta aperto (spento): su alcuni browser fermarlo chiude
+    // anche l'audio condiviso e la silent disco finirebbe appena partita.
+    video.forEach((t) => {
+      t.enabled = false
+      void t.applyConstraints({ frameRate: 1, width: 16, height: 16 }).catch(() => {})
+      t.onended = () => this.stop() // "Interrompi condivisione" del browser
+    })
     audio.forEach((t) => {
       try {
         t.contentHint = 'music'
       } catch {
         /* non supportato */
       }
-      t.onended = () => this.stop() // "Interrompi condivisione" del browser
+      t.onended = () => this.stop()
     })
     this.out = new MediaStream(audio)
+    this.capture = s
     const sid = randomHex(8)
     this.set({ role: 'dj', gid, sid, title, playing: true, listeners: [], tracks: [], index: 0, source: 'device' })
     this.announce()
     this.announceTimer = setInterval(() => this.announce(), REANNOUNCE_MS)
     return 'ok'
+  }
+
+  /** Livello del suono condiviso (0–1), per mostrare al DJ che l'audio arriva davvero. */
+  level(): number {
+    const s = this.state
+    if (s?.role !== 'dj' || s.source !== 'device' || !this.out) return 0
+    if (!this.meter) {
+      try {
+        const ctx = new AudioContext()
+        const an = ctx.createAnalyser()
+        an.fftSize = 512
+        ctx.createMediaStreamSource(this.out).connect(an)
+        this.meter = { ctx, an, buf: new Float32Array(an.fftSize) }
+      } catch {
+        return 0
+      }
+    }
+    const { an, buf, ctx } = this.meter
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
+    an.getFloatTimeDomainData(buf)
+    let sum = 0
+    for (const v of buf) sum += v * v
+    return Math.min(1, Math.sqrt(sum / buf.length) * 4)
   }
 
   private async play(index: number) {
@@ -217,7 +289,13 @@ export class SilentDisco {
     if (!s) return
     if (s.role === 'dj') {
       for (const pk of this.d.members(s.gid)) void this.d.send(pk, { t: 'gd-off', gid: s.gid, sid: s.sid })
-      if (s.source === 'device') this.out?.getTracks().forEach((t) => t.stop())
+      if (s.source === 'device') {
+        this.capture?.getTracks().forEach((t) => t.stop())
+        this.out?.getTracks().forEach((t) => t.stop())
+        void this.meter?.ctx.close().catch(() => {})
+        this.meter = null
+        this.capture = null
+      }
       this.audio?.pause()
       void this.ctx?.close().catch(() => {})
       this.urls.forEach((u) => URL.revokeObjectURL(u))

@@ -1360,3 +1360,8 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 .crash-title { font-weight: 700; font-size: 1.1rem; margin: 0; }
 .crash p { max-width: 34ch; margin: 0; }
 .crash-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; justify-content: center; }
+
+/* Silent disco con audio del dispositivo: livello del suono condiviso. */
+.disco-level { display: block; height: 4px; border-radius: 2px; background: color-mix(in srgb, currentColor 15%, transparent); overflow: hidden; margin-top: 4px; max-width: 160px; }
+.disco-level i { display: block; height: 100%; background: var(--accent, #e2553d); transform-origin: left; transform: scaleX(0.02); transition: transform 80ms linear; }
+.disco-silent { display: block; font-size: 0.75rem; opacity: 0.8; margin-top: 2px; }
