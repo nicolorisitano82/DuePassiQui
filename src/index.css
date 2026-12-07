@@ -1471,3 +1471,6 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
   padding: 12px; text-align: center; color: #fff; font-size: 13.5px; font-weight: 600;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.5); pointer-events: none;
 }
+
+/* Richiesta aperta dalla chat: si accetta da qui */
+.composer.incoming { justify-content: flex-end; gap: 8px; }

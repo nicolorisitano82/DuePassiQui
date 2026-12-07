@@ -174,8 +174,9 @@ export function ChatsTab({ openChat, selected }: ListProps) {
                   </button>
                   <button
                     className="primary"
-                    onClick={async () => {
-                      await session.accept(c.pubkey)
+                    onClick={() => {
+                      // Si entra subito: la conferma all'altra persona parte intanto.
+                      void session.accept(c.pubkey)
                       openChat(c.pubkey)
                     }}
                   >
@@ -202,8 +203,9 @@ export function ChatsTab({ openChat, selected }: ListProps) {
                   </button>
                   <button
                     className="primary"
-                    onClick={async () => {
-                      await session.accept(c.pubkey)
+                    onClick={() => {
+                      // Si entra subito: la conferma all'altra persona parte intanto.
+                      void session.accept(c.pubkey)
                       openChat(c.pubkey)
                     }}
                   >
@@ -299,8 +301,8 @@ function GroupInvite({ conv, openChat }: { conv: Conv; openChat: (pk: string) =>
         </button>
         <button
           className="primary"
-          onClick={async () => {
-            await session.acceptGroup(conv.pubkey)
+          onClick={() => {
+            void session.acceptGroup(conv.pubkey)
             openChat(conv.pubkey)
           }}
         >

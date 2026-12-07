@@ -179,7 +179,9 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
                 ? L.encrypted
                 : conv.status === 'outgoing'
                   ? L.waitingAccept
-                  : L.inactive}
+                  : conv.status === 'incoming'
+                    ? t.app.wantsToTalk
+                    : L.inactive}
               </>
             )}
               </>
@@ -469,6 +471,18 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             <VoiceButton pubkey={pubkey} />
           )}
         </form>
+      ) : conv.status === 'incoming' && !secret ? (
+        <div className="composer incoming">
+          <button
+            className="ghost"
+            onClick={() => (group ? session.declineGroup(pubkey) : void session.decline(pubkey), back())}
+          >
+            {t.chats.decline}
+          </button>
+          <button className="primary" onClick={() => void (group ? session.acceptGroup(pubkey) : session.accept(pubkey))}>
+            {group ? G.join : t.chats.accept}
+          </button>
+        </div>
       ) : (
         <div className="composer muted center">
           {group
@@ -559,8 +573,8 @@ function SecretBar({ pubkey, openChat }: { pubkey: string; openChat: (pk: string
       )}
       <button
         className="chip answer"
-        onClick={async () => {
-          if (sc.status === 'incoming') await session.accept(sc.pubkey)
+        onClick={() => {
+          if (sc.status === 'incoming') void session.accept(sc.pubkey)
           openChat(sc.pubkey)
         }}
       >
