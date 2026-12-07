@@ -4,6 +4,7 @@ import { RADIUS_OPTIONS } from '../lib/config'
 import type { Radius } from '../lib/protocol'
 import { session, type Conv, type Msg } from '../lib/session'
 import { browserLang, setLangPref, tr, useI18n, type LangPref } from '../i18n'
+import { IconLock } from './icons'
 
 export function useSession() {
   return useSyncExternalStore(session.subscribe, session.getState)
@@ -77,6 +78,16 @@ export function GroupBadge({ conv, size = 46 }: { conv: Conv; size?: number }) {
 
 /** Avatar di una conversazione: persona o gruppo. */
 export function ConvBadge({ conv, size = 46 }: { conv: Conv; size?: number }) {
+  if (conv.secret) {
+    return (
+      <span className="secret-badge" style={{ width: size, height: size }}>
+        <Badge pubkey={conv.secret.peer} size={size} />
+        <span className="secret-lock" aria-hidden>
+          <IconLock size={Math.max(9, Math.round(size * 0.36))} strokeWidth={2.6} />
+        </span>
+      </span>
+    )
+  }
   return conv.group ? <GroupBadge conv={conv} size={size} /> : <Badge pubkey={conv.pubkey} size={size} />
 }
 

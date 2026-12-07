@@ -90,6 +90,7 @@ import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from 
 import { tr } from '../i18n'
 import { blockedForever, longIdentity, longKey, rememberBlock, rememberMet, saveTicket, trust } from './identity'
 import { mineTicket, validTicket } from './ticket'
+import { acceptOffer, finishOffer, makeOffer, open as openSealed, seal, wipe, type Keys, type Offer, type OfferPriv, type Sealed } from './secret'
 import { hasAccepted } from './terms'
 import { loadFound, openSpot, placeTag, roomCell, saveFound, sealSpot, spotCell, spotCellsAround, spotTag, timeOpen, timeSeal, type FoundSpot } from './spots'
 import { beaconSeed } from './beacon'
@@ -190,6 +191,11 @@ export type Conv = {
   /** Chat nata dalla roulette: dura fino a `until`, poi resta solo se entrambi scelgono di continuare. */
   roulette?: { until: number; mine?: boolean; theirs?: boolean }
   group?: GroupInfo
+  /**
+   * Chat segreta (secret.ts) con `peer`: conversazione a parte, solo in memoria. `mine`: l'ho
+   * proposta io. `code`: codice di sicurezza da confrontare sui due telefoni.
+   */
+  secret?: { peer: string; mine: boolean; code?: string }
   status: ConvStatus
   profile: Profile
   messages: Msg[]
@@ -436,6 +442,21 @@ const meetFields = (p: { place: string; at: number; lat?: number; lon?: number }
 })
 
 const localId = () => `l${Date.now()}-${msgCounter++}`
+
+type SecretPayload = Extract<Payload, { t: 'sx' | 'sx-req' | 'sx-acc' | 'sx-end' }>
+type SecretSession = {
+  sid: string
+  peer: string
+  mine: boolean
+  offer?: Offer
+  priv?: OfferPriv
+  keys?: Keys
+  /** Messaggi arrivati prima della risposta alla proposta. */
+  early: Sealed[]
+  queue: Promise<unknown>
+}
+/** Cosa può passare in una chat segreta: messaggi, foto, video, vocali, posizione, reazioni, conferme. */
+const SECRET_INNER = new Set<Payload['t']>(['msg', 'loc', 'img', 'blob', 'rx', 'typ', 'ack', 'got', 'seen'])
 const uniq = (xs: string[]) => [...new Set(xs)]
 const strList = (x: unknown) => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : [])
 /** Buste NIP-17 aperte al secondo, al massimo (vedi onWrap). */
@@ -657,14 +678,16 @@ class Session {
   private saveNow() {
     clearTimeout(this.saveTimer)
     if (!this.state.remember || !this.sk) return
+    // Le chat segrete non si salvano mai: né messaggi, né in coda, né file da cancellare.
+    const secret = (k: string) => !!this.state.convs[k]?.secret || this.secrets.has(k)
     saveSession({
       sk: this.sk,
-      convs: this.state.convs,
+      convs: Object.fromEntries(Object.entries(this.state.convs).filter(([k]) => !secret(k))),
       blocked: this.state.blocked,
-      seen: this.seen,
-      outbox: [...this.outbox].map(([mid, o]) => ({ mid, pubkey: o.pubkey, payload: o.payload })),
+      seen: new Set([...this.seen].filter((k) => !secret(k.split(':')[0]) && !this.secretEnded.has(k.split(':')[0]))),
+      outbox: [...this.outbox].filter(([, o]) => !secret(o.pubkey)).map(([mid, o]) => ({ mid, pubkey: o.pubkey, payload: o.payload })),
       goutbox: [...this.gOutbox].map(([mid, o]) => ({ mid, gid: o.gid, payload: o.payload, pending: [...o.pending] })),
-      uploads: [...this.uploads].map(([mid, u]) => ({
+      uploads: [...this.uploads].filter(([, u]) => !secret(u.pubkey)).map(([mid, u]) => ({
         mid, pubkey: u.pubkey, up: u.up, expiresAt: u.expiresAt,
       })),
     })
@@ -923,6 +946,11 @@ class Session {
 
   private teardown() {
     this.epoch++
+    this.secrets.forEach((x) => x.keys && wipe(x.keys))
+    this.secrets.clear()
+    if (Object.values(this.state.convs).some((c) => c.secret)) {
+      this.set({ convs: Object.fromEntries(Object.entries(this.state.convs).filter(([, c]) => !c.secret)) })
+    }
     this.releaseLock?.()
     this.releaseLock = null
     window.removeEventListener('pagehide', this.onPageHide)
@@ -1329,6 +1357,10 @@ class Session {
 
   private onPayload(from: string, p: Payload, trustChecked = false) {
     if (isGroupPayload(p)) return this.onGroupPayload(from, p)
+    if (p.t === 'sx' || p.t === 'sx-req' || p.t === 'sx-acc' || p.t === 'sx-end') {
+      void this.onSecret(from, p).catch((e) => console.warn('[DuePassiQui] chat segreta', e))
+      return
+    }
     const conv = this.state.convs[from]
     if (conv?.group) return // una chiave di gruppo non è una persona
     const at = Date.now()
@@ -1406,6 +1438,7 @@ class Session {
         return
       case 'bye':
         if (conv.status !== 'active') return
+        this.endSecretsWith(from, false)
         this.cancelOutbox(from)
         this.calls.endWith(from)
         this.dropApproach(from)
@@ -1551,6 +1584,9 @@ class Session {
   /** Cifra (NIP-44), sigilla e incarta (NIP-59) e pubblica sui relay inbox del destinatario. */
   private async send(to: string, p: Payload): Promise<boolean> {
     if (!this.pool || !this.sk) return false
+    const sx = this.secrets.get(to)
+    if (sx) return this.sendSecret(sx, p)
+    if (this.state.convs[to]?.secret) return false // chat segreta finita: niente in chiaro
     const pool = this.pool
     const wrap = nip17.wrapEvent(this.sk, { publicKey: to }, encodePayload(p))
     const relays = await this.inboxRelaysFor(to)
@@ -1780,6 +1816,7 @@ class Session {
 
   async accept(pubkey: string) {
     if (this.state.convs[pubkey]?.status !== 'incoming') return
+    if (this.state.convs[pubkey].secret) return this.acceptSecret(pubkey)
     this.updateConv(pubkey, { status: 'active' })
     this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().sys.youAccepted })
     if (!(await this.send(pubkey, { t: 'acc' }))) this.failNotice(pubkey)
@@ -1787,6 +1824,7 @@ class Session {
 
   async decline(pubkey: string) {
     if (this.state.convs[pubkey]?.status !== 'incoming') return
+    if (this.state.convs[pubkey].secret) return this.endSecret(pubkey, true)
     const convs = { ...this.state.convs }
     delete convs[pubkey]
     this.set({ convs })
@@ -1820,6 +1858,8 @@ class Session {
     const c = this.state.convs[pubkey]
     if (!c) return
     if (c.group) return this.leaveGroup(pubkey)
+    if (c.secret) return this.endSecret(pubkey, true)
+    this.endSecretsWith(pubkey, true)
     this.cancelOutbox(pubkey)
     this.calls.endWith(pubkey)
     if (this.state.approach[pubkey]) this.stopApproach(pubkey)
@@ -1829,8 +1869,173 @@ class Session {
     this.set({ convs })
   }
 
-  block(pubkey: string) {
+  // --- chat segreta (secret.ts) ---
+
+  private secrets = new Map<string, SecretSession>()
+  /** Chat segrete finite: un messaggio in ritardo non le riapre, e non si risponde due volte. */
+  private secretEnded = new Set<string>()
+
+  /** Le operazioni sulla catena di chiavi di una chat segreta vanno una alla volta. */
+  private secretRun<T>(sx: SecretSession, fn: () => Promise<T>): Promise<T> {
+    const r = sx.queue.then(fn, fn)
+    sx.queue = r.catch(() => {})
+    return r
+  }
+
+  /**
+   * Propone una chat segreta a chi ho già in una chat attiva. Ritorna la chiave della nuova
+   * conversazione (o di quella già aperta con la stessa persona).
+   */
+  async askSecret(pubkey: string): Promise<string | null> {
+    const c = this.state.convs[pubkey]
+    if (!c || c.group || c.secret || c.status !== 'active' || !this.pk) return null
+    const already = Object.values(this.state.convs).find(
+      (x) => x.secret?.peer === pubkey && (x.status === 'active' || x.status === 'outgoing'),
+    )
+    if (already) return already.pubkey
+    const { offer, priv } = await makeOffer()
+    if (this.state.convs[pubkey]?.status !== 'active') return null
+    const sid = randomHex(32)
+    this.secrets.set(sid, { sid, peer: pubkey, mine: true, offer, priv, early: [], queue: Promise.resolve() })
+    this.setConv({
+      pubkey: sid, status: 'outgoing', profile: c.profile, messages: [], unread: 0, updatedAt: Date.now(),
+      secret: { peer: pubkey, mine: true },
+    })
+    this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().secret.youAsked })
+    if (!(await this.send(pubkey, { t: 'sx-req', sid, ...offer }))) this.failNotice(sid)
+    return sid
+  }
+
+  private async acceptSecret(sid: string) {
+    const sx = this.secrets.get(sid)
+    if (!sx || sx.mine || !sx.offer || this.state.convs[sid]?.status !== 'incoming' || !this.pk) return
+    let res: { answer: { ec: string; ct: string }; keys: Keys }
+    try {
+      res = await acceptOffer(sid, sx.peer, this.pk, sx.offer)
+    } catch {
+      return this.endSecret(sid, true, tr().secret.failed)
+    }
+    if (this.secrets.get(sid) !== sx) return wipe(res.keys)
+    sx.keys = res.keys
+    sx.offer = undefined
+    this.updateConv(sid, { status: 'active', unread: 0, secret: { peer: sx.peer, mine: false, code: res.keys.code } })
+    this.pushMsg(sid, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().secret.started })
+    if (!(await this.send(sx.peer, { t: 'sx-acc', sid, ...res.answer }))) this.failNotice(sid)
+  }
+
+  private async onSecret(from: string, p: SecretPayload) {
+    if (p.t === 'sx-req') {
+      // Solo da chi ho già in una chat attiva.
+      const parent = this.state.convs[from]
+      if (!parent || parent.group || parent.secret || parent.status !== 'active') return
+      if (this.state.convs[p.sid] || this.secrets.has(p.sid) || this.secretEnded.has(p.sid)) return
+      const waiting = Object.values(this.state.convs).filter((c) => c.secret?.peer === from && c.status === 'incoming')
+      if (waiting.length >= 2) return
+      this.secrets.set(p.sid, { sid: p.sid, peer: from, mine: false, offer: { ec: p.ec, rsa: p.rsa }, early: [], queue: Promise.resolve() })
+      this.setConv({
+        pubkey: p.sid, status: 'incoming', profile: parent.profile, messages: [], unread: 1, updatedAt: Date.now(),
+        secret: { peer: from, mine: false },
+      })
+      this.pushMsg(from, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().secret.theyAsked })
+      return
+    }
+    const sx = this.secrets.get(p.sid)
+    if (!sx || sx.peer !== from) {
+      // Chat segreta che qui non esiste più (per esempio dopo una ricarica): lo si dice, una volta.
+      if (!sx && p.t === 'sx' && !this.secretEnded.has(p.sid) && this.state.convs[from]?.status === 'active') {
+        this.secretEnded.add(p.sid)
+        void this.send(from, { t: 'sx-end', sid: p.sid })
+      }
+      return
+    }
+    if (p.t === 'sx-end') return this.endSecret(p.sid, false, tr().secret.endedByPeer)
+    if (p.t === 'sx-acc') {
+      if (!sx.mine || sx.keys || !sx.offer || !sx.priv || !this.pk) return
+      let keys: Keys
+      try {
+        keys = await finishOffer(p.sid, this.pk, from, sx.offer, sx.priv, { ec: p.ec, ct: p.ct })
+      } catch {
+        return this.endSecret(p.sid, true, tr().secret.failed)
+      }
+      if (this.secrets.get(p.sid) !== sx) return wipe(keys)
+      sx.keys = keys
+      sx.offer = undefined
+      sx.priv = undefined
+      this.updateConv(p.sid, { status: 'active', secret: { peer: from, mine: true, code: keys.code } })
+      this.pushMsg(p.sid, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().secret.started })
+      // Messaggi arrivati prima della risposta (i relay non garantiscono l'ordine).
+      const early = sx.early.splice(0)
+      for (const m of early) await this.onSecretMsg(sx, m)
+      return
+    }
+    if (!sx.keys) {
+      if (sx.mine && sx.early.length < 50) sx.early.push({ n: p.n, iv: p.iv, ct: p.ct })
+      return
+    }
+    await this.onSecretMsg(sx, { n: p.n, iv: p.iv, ct: p.ct })
+  }
+
+  private async onSecretMsg(sx: SecretSession, m: Sealed) {
+    const keys = sx.keys
+    if (!keys) return
+    const plain = await this.secretRun(sx, () => openSealed(keys, m))
+    if (!plain || this.secrets.get(sx.sid) !== sx) return
+    const inner = decodePayload(plain)
+    if (!inner || !SECRET_INNER.has(inner.t)) return
+    this.onPayload(sx.sid, inner)
+  }
+
+  /** Cifra con la chiave del prossimo messaggio e spedisce dentro la normale busta NIP-17. */
+  private async sendSecret(sx: SecretSession, p: Payload): Promise<boolean> {
+    const keys = sx.keys
+    if (!keys || !SECRET_INNER.has(p.t)) return false
+    const sealed = await this.secretRun(sx, () => seal(keys, encodePayload(p)))
+    if (this.secrets.get(sx.sid) !== sx) return false
+    return this.send(sx.peer, { t: 'sx', sid: sx.sid, ...sealed })
+  }
+
+  /**
+   * Fine di una chat segreta: chiavi cancellate. Chiusa da me (o rifiutata): sparisce con tutti
+   * i messaggi e i file. Chiusa dall'altra parte: resta finché non la chiudo, senza poter scrivere.
+   */
+  private endSecret(sid: string, notify: boolean, note?: string) {
+    const sx = this.secrets.get(sid)
+    if (sx) {
+      if (sx.keys) wipe(sx.keys)
+      this.secrets.delete(sid)
+      this.secretEnded.add(sid)
+      if (notify) void this.send(sx.peer, { t: 'sx-end', sid })
+    }
+    this.cancelOutbox(sid)
+    const c = this.state.convs[sid]
+    if (!c) return
+    if (note && c.status !== 'incoming') {
+      this.updateConv(sid, { status: 'closed' })
+      this.pushMsg(sid, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: note })
+      return
+    }
+    for (const m of c.messages) {
+      if (m.kind === 'media' && m.url?.startsWith('blob:')) {
+        URL.revokeObjectURL(m.url)
+        this.objectUrls = this.objectUrls.filter((u) => u !== m.url)
+      }
+    }
+    const convs = { ...this.state.convs }
+    delete convs[sid]
+    this.set({ convs })
+  }
+
+  /** La chat normale con questa persona finisce: finiscono anche le chat segrete con lei. */
+  private endSecretsWith(peer: string, notify: boolean) {
+    for (const c of Object.values(this.state.convs)) {
+      if (c.secret?.peer === peer) this.endSecret(c.pubkey, notify, notify ? undefined : tr().secret.endedByPeer)
+    }
+  }
+
+  block(pubkey: string): void {
     if (this.state.convs[pubkey]?.group) return
+    const sp = this.state.convs[pubkey]?.secret?.peer
+    if (sp) return this.block(sp)
     // Ricordato su questo dispositivo anche dopo "Disattiva" (vedi identity.ts).
     rememberBlock(pubkey, this.peersNow()[pubkey] ?? this.state.convs[pubkey]?.profile)
     void this.closeChat(pubkey)

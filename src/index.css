@@ -1416,3 +1416,38 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
   .tour, .tour-body { animation: none; }
   .tour-ring { animation: none; opacity: 0.2; transform: scale(0.9); }
 }
+
+/* Chat segreta */
+.secret-badge { position: relative; display: inline-block; flex: 0 0 auto; }
+.secret-lock {
+  position: absolute; right: -3px; bottom: -3px; display: grid; place-items: center;
+  padding: 2px; border-radius: 999px; background: #1c1c1e; color: #fff; box-shadow: 0 0 0 1.5px var(--bg);
+}
+.secret-tag { display: inline-flex; align-items: center; gap: 3px; color: var(--text); font-weight: 600; }
+.secret-bar {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px 8px 16px; font-size: 14px; font-weight: 500;
+  background: rgba(28, 28, 30, 0.07); border-bottom: 0.5px solid var(--hair);
+}
+.secret-bar .chip { flex: 0 0 auto; padding: 6px 12px; font-weight: 600; background: var(--surface); }
+.secret-bar .chip.answer { background: #1c1c1e; color: #fff; }
+.secret-intro {
+  margin: 10px 14px 16px; padding: 16px 18px; border-radius: 18px; text-align: left;
+  background: #1c1c1e; color: #f5f5f7;
+}
+.secret-intro .muted { color: rgba(245, 245, 247, 0.72); }
+.secret-intro-title { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-weight: 700; font-size: 15px; }
+.secret-intro .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.secret-intro .ghost { color: #f5f5f7; }
+.secret-code {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; margin-top: 12px;
+  padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, 0.08); color: inherit; text-align: left;
+}
+.secret-code .code { font: 600 20px/1.2 ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing: 0.06em; }
+.secret-code.big { align-items: center; background: var(--surface); margin: 6px 0 12px; padding: 16px; }
+.secret-code.big .code { font-size: 28px; }
+@media (prefers-color-scheme: dark) {
+  .secret-intro { background: #2c2c2e; }
+  .secret-lock { background: #f5f5f7; color: #1c1c1e; }
+  .secret-bar { background: rgba(255, 255, 255, 0.08); }
+  .secret-bar .chip.answer { background: #f5f5f7; color: #1c1c1e; }
+}

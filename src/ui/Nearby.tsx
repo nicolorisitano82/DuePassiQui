@@ -158,6 +158,31 @@ export function ChatsTab({ openChat, selected }: ListProps) {
           {incoming.map((c) =>
             c.group ? (
               <GroupInvite key={c.pubkey} conv={c} openChat={openChat} />
+            ) : c.secret ? (
+              <div key={c.pubkey} className="card person highlight secret-card">
+                <div className="row">
+                  <ConvBadge conv={c} />
+                  <div className="grow">
+                    <div className="who">{c.profile.nick}</div>
+                    <p className="desc">{t.secret.request}</p>
+                    <p className="muted small">{t.secret.how}</p>
+                  </div>
+                </div>
+                <div className="actions">
+                  <button className="ghost" onClick={() => session.decline(c.pubkey)}>
+                    {t.secret.decline}
+                  </button>
+                  <button
+                    className="primary"
+                    onClick={async () => {
+                      await session.accept(c.pubkey)
+                      openChat(c.pubkey)
+                    }}
+                  >
+                    {t.secret.accept}
+                  </button>
+                </div>
+              </div>
             ) : (
               <div key={c.pubkey} className="card person highlight">
                 <div className="row">

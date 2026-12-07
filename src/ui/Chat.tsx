@@ -52,6 +52,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const [safeOpen, setSafeOpen] = useState(false)
   const [eventQr, setEventQr] = useState(false)
   const [party, setParty] = useState<'disco' | 'wave' | null>(null)
+  const [codeOpen, setCodeOpen] = useState(false)
   const { config } = useSite()
   const gcall = useGroupCall()
   useSyncExternalStore(session.groupCalls.subscribe, session.groupCalls.getRev)
@@ -71,6 +72,10 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   if (!conv) return null
   const active = conv.status === 'active'
   const group = conv.group
+  const secret = conv.secret
+  const S = t.secret
+  /** La persona dietro la conversazione (nelle chat segrete non è la chiave della conversazione). */
+  const person = secret?.peer ?? pubkey
   const G = t.groups
   // Chiamata di gruppo: in corso qui (barra "Entra"), oppure sono già in un'altra chiamata.
   const running = group && active ? session.groupCalls.running(pubkey) : null
@@ -151,7 +156,12 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               group ? L.typingWho(typers) : L.typing
             ) : (
               <>
-            {conv.verified ? (
+            {secret ? (
+              <span className="secret-tag">
+                <IconLock size={12} strokeWidth={2.2} />{' '}
+                {active ? S.sub : conv.status === 'outgoing' ? S.waiting : conv.status === 'incoming' ? S.request : S.ended}
+              </span>
+            ) : conv.verified ? (
               <span className="verified-tag">
                 <IconCheck size={12} /> {t.verify.badge}
               </span>
@@ -202,7 +212,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             <IconGroup size={23} />
           </button>
         )}
-        {!group && active && config.calls.enabled && (
+        {!group && !secret && active && config.calls.enabled && (
           <>
             <button className="icon accent" onClick={() => void session.calls.start(pubkey, false)} aria-label={t.call.startVoice} title={t.call.startVoice}>
               <IconPhone size={21} />
@@ -232,8 +242,20 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
                   </button>
                 )}
               </>
+            ) : secret ? (
+              <>
+                {active && secret.code && <button onClick={() => setCodeOpen(true)}>{S.code}</button>}
+                <button onClick={() => confirm(S.closeConfirm) && session.closeChat(pubkey)}>{S.close}</button>
+                <button className="danger" onClick={() => session.block(pubkey)}>
+                  {L.block}
+                </button>
+                <button className="danger" onClick={() => setReporting(true)}>
+                  {t.report.action}
+                </button>
+              </>
             ) : (
               <>
+                {active && <button onClick={() => void session.askSecret(pubkey).then((sid) => sid && openChat(sid))}>{S.action}</button>}
                 {active && (
                   <button onClick={() => (st.approach[pubkey] ? session.stopApproach(pubkey) : session.askApproach(pubkey))}>
                     {st.approach[pubkey] ? `${t.near.stop} · ${t.near.action}` : t.near.ask}
@@ -256,13 +278,14 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       </header>
 
       {!wide && <Switcher current={pubkey} openChat={openChat} goTab={goTab} />}
-      {!group && <ReportWarn pubkey={pubkey} />}
-      {!group && active && <NearBar pubkey={pubkey} />}
-      {!group && active && <RouletteBar pubkey={pubkey} />}
-      {!group && <SafeGuardBanner pubkey={pubkey} />}
-      {!group && safeOpen && <SafeSheet withKey={pubkey} onClose={() => setSafeOpen(false)} />}
-      {!group && active && !beacon && <BeaconBanner pubkey={pubkey} onOpen={() => setBeacon(true)} />}
-      {!group && active && beacon && <BeaconScreen pubkey={pubkey} onClose={() => setBeacon(false)} />}
+      {!group && <ReportWarn pubkey={person} />}
+      {!group && !secret && <SecretBar pubkey={pubkey} openChat={openChat} />}
+      {!group && !secret && active && <NearBar pubkey={pubkey} />}
+      {!group && !secret && active && <RouletteBar pubkey={pubkey} />}
+      {!group && !secret && <SafeGuardBanner pubkey={pubkey} />}
+      {!group && !secret && safeOpen && <SafeSheet withKey={pubkey} onClose={() => setSafeOpen(false)} />}
+      {!group && !secret && active && !beacon && <BeaconBanner pubkey={pubkey} onOpen={() => setBeacon(true)} />}
+      {!group && !secret && active && beacon && <BeaconScreen pubkey={pubkey} onClose={() => setBeacon(false)} />}
 
       {group && active && <DiscoBar gid={pubkey} />}
       {group && running && config.calls.enabled && (
@@ -286,6 +309,29 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
           <div className="chat-intro">
             <p className="muted small">{G.how}</p>
           </div>
+        ) : secret ? (
+          <div className="chat-intro secret-intro">
+            <p className="secret-intro-title">
+              <IconLock size={16} strokeWidth={2.2} /> {S.title}
+            </p>
+            <p className="muted small">{S.how}</p>
+            {secret.code && (
+              <button className="secret-code" onClick={() => setCodeOpen(true)} aria-label={S.code}>
+                <span className="muted small">{S.code}</span>
+                <span className="code">{secret.code}</span>
+              </button>
+            )}
+            {conv.status === 'incoming' && (
+              <div className="actions">
+                <button className="ghost" onClick={() => session.decline(pubkey)}>
+                  {S.decline}
+                </button>
+                <button className="primary" onClick={() => void session.accept(pubkey)}>
+                  {S.accept}
+                </button>
+              </div>
+            )}
+          </div>
         ) : (
           <div className="chat-intro">
             <p className="desc">{conv.profile.description}</p>
@@ -300,7 +346,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               peer={pubkey}
               tone={matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'}
             />
-            <p className="muted small">{L.waitingAccept}</p>
+            <p className="muted small">{secret ? S.waiting : L.waitingAccept}</p>
           </div>
         )}
         {conv.messages.map((m, i) => {
@@ -332,9 +378,11 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             <button className="pick" onClick={shareLoc}>
               <IconPin size={18} /> {t.meet.sendLocation}
             </button>
-            <button className="pick" onClick={() => setAttach('meet')}>
-              <IconClock size={18} /> {t.meet.propose}
-            </button>
+            {!secret && (
+              <button className="pick" onClick={() => setAttach('meet')}>
+                <IconClock size={18} /> {t.meet.propose}
+              </button>
+            )}
           </div>
           <button className="ghost" onClick={() => setAttach(null)}>
             {t.common.cancel}
@@ -421,12 +469,30 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
         </form>
       ) : (
         <div className="composer muted center">
-          {group ? (conv.status === 'outgoing' ? t.zone.joining : G.ended) : conv.status === 'outgoing' ? L.canWriteAfter : L.ended}
+          {group
+            ? conv.status === 'outgoing' ? t.zone.joining : G.ended
+            : secret
+              ? conv.status === 'outgoing' ? S.waiting : conv.status === 'incoming' ? S.request : S.ended
+              : conv.status === 'outgoing' ? L.canWriteAfter : L.ended}
         </div>
       )}
 
       {verifying && <VerifySheet pubkey={pubkey} onClose={() => setVerifying(false)} />}
-      {reporting && <ReportSheet pubkey={pubkey} onClose={() => setReporting(false)} />}
+      {reporting && <ReportSheet pubkey={person} onClose={() => setReporting(false)} />}
+      {secret?.code && codeOpen && (
+        <div className="sheet-backdrop" onClick={() => setCodeOpen(false)}>
+          <div className="sheet" role="dialog" aria-label={S.code} onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-title">{S.code}</div>
+            <p className="secret-code big">
+              <span className="code">{secret.code}</span>
+            </p>
+            <p className="muted small">{S.codeHint}</p>
+            <button className="ghost" onClick={() => setCodeOpen(false)}>
+              {S.done}
+            </button>
+          </div>
+        </div>
+      )}
       {reacting && <div className="react-backdrop" onClick={() => setReacting(null)} />}
 
       {group && membersOpen && <Members gid={pubkey} onClose={() => setMembersOpen(false)} />}
@@ -437,6 +503,34 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       {viewingMsg && (
         <TimedViewer pubkey={pubkey} m={viewingMsg} onClose={() => setViewing(null)} />
       )}
+    </div>
+  )
+}
+
+/** Nella chat normale: proposta di chat segreta in arrivo, o chat segreta già aperta con questa persona. */
+function SecretBar({ pubkey, openChat }: { pubkey: string; openChat: (pk: string) => void }) {
+  const st = useSession()
+  const S = useI18n().t.secret
+  const sc = Object.values(st.convs).find((c) => c.secret?.peer === pubkey && c.status !== 'closed' && c.status !== 'declined')
+  if (!sc) return null
+  return (
+    <div className="secret-bar">
+      <IconLock size={16} strokeWidth={2.2} />
+      <span className="grow small">{sc.status === 'incoming' ? S.theyAsked : sc.status === 'outgoing' ? S.waiting : S.sub}</span>
+      {sc.status === 'incoming' && (
+        <button className="chip" onClick={() => session.decline(sc.pubkey)}>
+          {S.decline}
+        </button>
+      )}
+      <button
+        className="chip answer"
+        onClick={async () => {
+          if (sc.status === 'incoming') await session.accept(sc.pubkey)
+          openChat(sc.pubkey)
+        }}
+      >
+        {sc.status === 'incoming' ? S.accept : S.open}
+      </button>
     </div>
   )
 }

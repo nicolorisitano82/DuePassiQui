@@ -168,10 +168,13 @@ export function startNotifications() {
         const T = tr()
         const body = c.group
           ? T.groups.invitesYou(c.group.members.find((m) => m.pk === c.group?.invitedBy)?.n ?? '—')
-          : T.app.wantsToTalk
+          : c.secret
+            ? T.secret.notifyReq
+            : T.app.wantsToTalk
         void show(c.profile.nick, body, c.pubkey, c.pubkey)
       } else if (before && c.unread > before.unread) {
-        void show(c.profile.nick, preview(c, c.messages.at(-1)), c.pubkey, c.pubkey)
+        // Chat segreta: il contenuto non va mai nelle notifiche (restano nel sistema e sulla schermata di blocco).
+        void show(c.secret ? tr().secret.title : c.profile.nick, c.secret ? tr().secret.notify : preview(c, c.messages.at(-1)), c.pubkey, c.pubkey)
       }
     }
     prev = Object.fromEntries(Object.values(convs).map((c) => [c.pubkey, { unread: c.unread, status: c.status }]))

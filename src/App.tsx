@@ -234,8 +234,12 @@ function useChatAlerts(convs: Record<string, Conv>, open: string | null) {
         const text = isNewRequest
           ? c.group
             ? tr().groups.invitesYou(memberNick(c, c.group.invitedBy))
-            : tr().app.wantsToTalk
-          : convPreview(c, lastMessage(c))
+            : c.secret
+              ? tr().secret.notifyReq
+              : tr().app.wantsToTalk
+          : c.secret
+            ? tr().secret.notify
+            : convPreview(c, lastMessage(c))
         fresh.push({ id: ++seq.current, pubkey: c.pubkey, nick: c.profile.nick, text })
       }
     }

@@ -1,5 +1,6 @@
 import { getPow } from 'nostr-tools/nip13'
 import { validTicket } from './ticket'
+import { validAnswer, validOffer } from './secret'
 import type { NostrEvent } from 'nostr-tools/pure'
 import {
   APP_TAG,
@@ -203,6 +204,11 @@ export type Payload =
   | { t: 'call-ans'; cid: string; sdp: string } // risposta
   | { t: 'call-end'; cid: string; reason: CallEndReason } // fine, rifiuto, occupato, errore
   | { t: 'call-scr'; cid: string; on: boolean } // condivisione schermo iniziata / finita
+  // Chat segreta (vedi secret.ts): proposta, risposta, fine; poi i messaggi cifrati una seconda volta.
+  | { t: 'sx-req'; sid: string; ec: string; rsa: string }
+  | { t: 'sx-acc'; sid: string; ec: string; ct: string }
+  | { t: 'sx-end'; sid: string }
+  | { t: 'sx'; sid: string; n: number; iv: string; ct: string }
   // Gruppi: vedi GroupPayload.
   | GroupPayload
 
@@ -291,6 +297,9 @@ function parseMembers(x: unknown): GroupMember[] | null {
   return out
 }
 
+/** Messaggio della chat segreta cifrato: al massimo una foto inline (ripiego) cifrata, in base64. */
+const MAX_SECRET_CT = 48_000
+
 const isB64 = (x: unknown, bytes: number): x is string =>
   typeof x === 'string' && /^[A-Za-z0-9+/]+=*$/.test(x) && x.length === Math.ceil(bytes / 3) * 4
 
@@ -320,6 +329,20 @@ export function decodePayload(content: string): Payload | null {
     case 'dec':
     case 'bye':
       return { t: c.t }
+    case 'sx-req': {
+      const o = { ec: c.ec, rsa: c.rsa }
+      return isHex64(c.sid) && validOffer(o) ? { t: 'sx-req', sid: c.sid, ...o } : null
+    }
+    case 'sx-acc': {
+      const a = { ec: c.ec, ct: c.ct }
+      return isHex64(c.sid) && validAnswer(a) ? { t: 'sx-acc', sid: c.sid, ...a } : null
+    }
+    case 'sx-end':
+      return isHex64(c.sid) ? { t: 'sx-end', sid: c.sid } : null
+    case 'sx':
+      if (!isHex64(c.sid) || !Number.isInteger(c.n) || (c.n as number) < 0 || !isB64(c.iv, 12)) return null
+      if (typeof c.ct !== 'string' || c.ct.length > MAX_SECRET_CT || !/^[A-Za-z0-9+/]+=*$/.test(c.ct)) return null
+      return { t: 'sx', sid: c.sid, n: c.n as number, iv: c.iv as string, ct: c.ct }
     case 'ack':
     case 'got':
     case 'seen':
