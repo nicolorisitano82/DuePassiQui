@@ -1,6 +1,7 @@
 import { SimplePool } from 'nostr-tools/pool'
 import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from 'nostr-tools/pure'
-import { getPow, minePow } from 'nostr-tools/nip13'
+import { getPow } from 'nostr-tools/nip13'
+import { mine, mineNow } from './pow'
 import * as nip17 from 'nostr-tools/nip17'
 import {
   ACK_TIMEOUT_MS,
@@ -1110,33 +1111,72 @@ class Session {
     this.subscribeTrips()
   }
 
+  /** Cresce a ogni annuncio d'uscita: un annuncio ancora in calcolo non deve farci ricomparire. */
+  private presenceGen = 0
+  private presenceMining = false
+  private presenceAgain = false
+
+  /**
+   * Annuncio di presenza. Il proof-of-work si calcola nel worker (pow.ts) e l'annuncio parte
+   * appena pronto; quello d'uscita invece subito, perché alla chiusura il browser non aspetta.
+   */
   private publishPresence(leave = false): Promise<string>[] {
     if (!this.pool || !this.sk || !this.pk || !this.state.cell) return []
-    if (!leave) this.announceOpenGroups()
     this.lastPresenceAt = Date.now()
+    if (leave) {
+      this.presenceGen++
+      this.presenceAgain = false
+      return this.sendPresence(mineNow(this.presenceTemplate(true), POW_DIFFICULTY))
+    }
+    this.announceOpenGroups()
+    // Già in calcolo: si ripete dopo, con i dati aggiornati (nickname, disponibilità…).
+    if (this.presenceMining) {
+      this.presenceAgain = true
+      return []
+    }
+    this.presenceMining = true
+    const gen = this.presenceGen
+    const sk = this.sk
+    void mine(this.presenceTemplate(false), POW_DIFFICULTY)
+      .then((mined) => {
+        if (gen === this.presenceGen && this.sk === sk) this.sendPresence(mined)
+      })
+      .catch((e) => console.warn('[DuePassiQui] annuncio non inviato', e))
+      .finally(() => {
+        this.presenceMining = false
+        if (!this.presenceAgain) return
+        this.presenceAgain = false
+        if (gen === this.presenceGen) this.publishPresence()
+      })
+    return []
+  }
+
+  private presenceTemplate(leave: boolean) {
+    const cell = this.state.cell!
     const now = Math.floor(Date.now() / 1000)
-    const mined = minePow(
-      {
-        kind: KIND_PRESENCE,
-        pubkey: this.pk,
-        created_at: now,
-        tags: [
-          ['g', this.state.cell], // zona ~1 km: per chi cerca entro 1-2 km
-          ['g', this.state.cell.slice(0, 5)], // zona ~5 km: per chi cerca entro 5-10 km
-          ['g', this.state.cell.slice(0, 4)], // zona ~20-40 km: per chi cerca entro 20 km
-          ['t', APP_TAG],
-          ['expiration', String(now + Math.ceil(PEER_TTL_MS / 1000))],
-        ],
-        content: leave
-          ? leaveContent()
-          : presenceContent(
-              this.publicProfile(), this.state.radius, this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)),
-              this.state.available, 0, this.ticket, this.isLongIdentity(),
-              !!this.state.roulette && this.state.roulette.until > Date.now(),
-            ),
-      },
-      POW_DIFFICULTY,
-    )
+    return {
+      kind: KIND_PRESENCE,
+      pubkey: this.pk!,
+      created_at: now,
+      tags: [
+        ['g', cell], // zona ~1 km: per chi cerca entro 1-2 km
+        ['g', cell.slice(0, 5)], // zona ~5 km: per chi cerca entro 5-10 km
+        ['g', cell.slice(0, 4)], // zona ~20-40 km: per chi cerca entro 20 km
+        ['t', APP_TAG],
+        ['expiration', String(now + Math.ceil(PEER_TTL_MS / 1000))],
+      ],
+      content: leave
+        ? leaveContent()
+        : presenceContent(
+            this.publicProfile(), this.state.radius, this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)),
+            this.state.available, 0, this.ticket, this.isLongIdentity(),
+            !!this.state.roulette && this.state.roulette.until > Date.now(),
+          ),
+    }
+  }
+
+  private sendPresence(mined: { kind: number; created_at: number; tags: string[][]; content: string }): Promise<string>[] {
+    if (!this.pool || !this.sk) return []
     const ev = finalizeEvent(
       { kind: mined.kind, created_at: mined.created_at, tags: mined.tags, content: mined.content },
       this.sk,
@@ -2238,7 +2278,7 @@ class Session {
     const cell = this.roomCellNow
     const now = Math.floor(Date.now() / 1000)
     const content = await sealSpot(cell, { app: APP_TAG, n: this.myNick(), text: t, ib: this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)) }, 'room')
-    const mined = minePow(
+    const mined = await mine(
       { kind: KIND_ROOM, pubkey: this.pk, created_at: now, tags: [['x', placeTag('room', cell)], ['expiration', String(now + ROOM_TTL_S)]], content },
       ROOM_POW,
     )
@@ -2280,7 +2320,7 @@ class Session {
     if (to <= from || to - from > MAX_TRIP_DAYS * 86400_000 || to < Date.now() || from > Date.now() + TRIP_AHEAD_DAYS * 86400_000) return T.badDates
     const cell = ngeohash.encode(city.lat, city.lon, 6)
     const now = Math.floor(Date.now() / 1000)
-    const mined = minePow(
+    const mined = await mine(
       {
         kind: KIND_ZONE,
         pubkey: this.pk,
@@ -2330,9 +2370,8 @@ class Session {
   async addPlan(k: AvailabilityKind, at: number, place: string): Promise<boolean> {
     if (!this.pool || !this.state.cell || this.plansToday() >= MAX_PLANS_PER_DAY) return false
     if (at < Date.now() - 30 * 60_000 || at > Date.now() + PLAN_AHEAD_MS) return false
-    await new Promise((r) => setTimeout(r, 30))
     const exp = Math.floor((at + PLAN_LASTS_MS) / 1000)
-    const ev = this.zoneEvent(
+    const ev = await this.zoneEvent(
       { type: 'plan', k, at, place: cleanPlace(place).slice(0, 60), n: this.myNick(), ib: this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)) },
       exp,
     )
@@ -2521,7 +2560,7 @@ class Session {
       exp = Math.floor(openAt / 1000) + Math.min(SPOT_MAX_DAYS, Math.max(1, days)) * 86400
     }
     const content = await sealSpot(cell, sealed)
-    const mined = minePow(
+    const mined = await mine(
       { kind: KIND_SPOT, pubkey: this.pk, created_at: now, tags: [['x', spotTag(cell)], ['expiration', String(exp)]], content },
       SPOT_POW,
     )
@@ -3092,7 +3131,7 @@ class Session {
   private async publishVouch(target: string) {
     if (!this.pool || !this.sk || !this.pk) return
     const now = Math.floor(Date.now() / 1000)
-    const mined = minePow(
+    const mined = await mine(
       {
         kind: KIND_VOUCH,
         pubkey: this.pk,
@@ -3184,11 +3223,11 @@ class Session {
   // Eventi pubblici firmati con la chiave temporanea, con proof-of-work, scadenza e i tag `g` della
   // zona: stanno sui relay di presenza e li legge solo chi è entro la distanza reciproca.
 
-  private zoneEvent(content: object, expSec: number, extraTags: string[][] = []) {
+  private async zoneEvent(content: object, expSec: number, extraTags: string[][] = []) {
     if (!this.pk || !this.sk || !this.state.cell) return null
     const cell = this.state.cell
     const now = Math.floor(Date.now() / 1000)
-    const mined = minePow(
+    const mined = await mine(
       {
         kind: KIND_ZONE,
         pubkey: this.pk,
@@ -3227,9 +3266,8 @@ class Session {
   async post(text: string, hours: number): Promise<boolean> {
     const t = text.trim().slice(0, MAX_POST)
     if (!t || !this.pool || !this.state.cell || this.postWait() > 0) return false
-    await new Promise((r) => setTimeout(r, 30)) // lascia aggiornare l'interfaccia prima del proof-of-work
     const exp = Math.floor(Date.now() / 1000) + Math.min(6, Math.max(1, hours)) * 3600
-    const ev = this.zoneEvent({ type: 'post', text: t, n: this.myNick() }, exp)
+    const ev = await this.zoneEvent({ type: 'post', text: t, n: this.myNick() }, exp)
     if (!ev) return false
     try {
       localStorage.setItem('duepassiqui.lastPost', String(Date.now()))
@@ -3267,18 +3305,20 @@ class Session {
       if (!g?.open || c.status !== 'active' || g.admin !== this.pk) continue
       if (now - (this.ogAnnouncedAt.get(c.pubkey) ?? 0) < OPEN_GROUP_REFRESH_MS) continue
       this.ogAnnouncedAt.set(c.pubkey, now)
-      const ev = this.zoneEvent(
+      const gid = c.pubkey
+      void this.zoneEvent(
         {
-          type: 'og', gid: c.pubkey, name: c.profile.nick, count: g.members.length,
+          type: 'og', gid, name: c.profile.nick, count: g.members.length,
           ib: this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)),
         },
         Math.floor(now / 1000) + OPEN_GROUP_TTL_S,
-      )
-      if (ev) {
-        this.ogEventIds.set(c.pubkey, [...(this.ogEventIds.get(c.pubkey) ?? []), ev.id].slice(-20))
+      ).then((ev) => {
+        // Nel frattempo il gruppo è stato chiuso (o riannunciato): questo annuncio non serve più.
+        if (!ev || this.ogAnnouncedAt.get(gid) !== now) return
+        this.ogEventIds.set(gid, [...(this.ogEventIds.get(gid) ?? []), ev.id].slice(-20))
         this.publishZone(ev)
         this.onZone(ev)
-      }
+      })
     }
   }
 
@@ -3287,11 +3327,11 @@ class Session {
     this.ogAnnouncedAt.delete(gid)
     const ids = this.ogEventIds.get(gid) ?? []
     this.ogEventIds.delete(gid)
-    const closed = this.zoneEvent({ type: 'og', gid, closed: true }, Math.floor(Date.now() / 1000) + OPEN_GROUP_TTL_S)
-    if (closed) {
+    void this.zoneEvent({ type: 'og', gid, closed: true }, Math.floor(Date.now() / 1000) + OPEN_GROUP_TTL_S).then((closed) => {
+      if (!closed) return
       this.publishZone(closed)
       this.onZone(closed)
-    }
+    })
     if (ids.length && this.sk) {
       const del = finalizeEvent(
         { kind: 5, created_at: Math.floor(Date.now() / 1000), tags: [...ids.map((id) => ['e', id]), ['k', String(KIND_ZONE)]], content: '' },
@@ -3471,9 +3511,7 @@ class Session {
     const sk = this.sk
     const relays = uniq([...this.state.net.presence, ...this.state.net.listen])
     const pool = this.pool
-    // Il calcolo del proof-of-work blocca per un attimo: si lascia prima aggiornare l'interfaccia.
-    await new Promise((r) => setTimeout(r, 30))
-    const mined = minePow(
+    const mined = await mine(
       {
         kind: KIND_REPORT,
         pubkey: this.pk,
