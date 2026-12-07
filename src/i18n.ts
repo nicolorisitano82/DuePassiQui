@@ -758,6 +758,8 @@ const it = {
     notify: 'Nuovo messaggio segreto',
     notifyReq: 'Ti propone una chat segreta',
     done: 'Fatto',
+    shield: 'Chat segreta nascosta',
+    holdHint: 'Tieni premuto per vedere',
   },
   verify: {
     action: 'Verifica di persona',
@@ -1709,6 +1711,8 @@ const en: Dict = {
     notify: 'New secret message',
     notifyReq: 'Proposes a secret chat',
     done: 'Done',
+    shield: 'Secret chat hidden',
+    holdHint: 'Press and hold to view',
   },
   verify: {
     action: 'In-person check',

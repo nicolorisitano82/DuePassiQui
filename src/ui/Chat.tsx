@@ -53,6 +53,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const [eventQr, setEventQr] = useState(false)
   const [party, setParty] = useState<'disco' | 'wave' | null>(null)
   const [codeOpen, setCodeOpen] = useState(false)
+  const shielded = useShield(!!conv?.secret)
   const { config } = useSite()
   const gcall = useGroupCall()
   useSyncExternalStore(session.groupCalls.subscribe, session.groupCalls.getRev)
@@ -363,6 +364,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               onPick={(open) => setReacting(open ? m.id : null)}
               onOpen={setViewing}
               author={showAuthor ? { pk: m.author ?? '', nick: memberNick(conv, m.author) } : undefined}
+              hold={!!secret}
             />
           )
         })}
@@ -479,6 +481,12 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
 
       {verifying && <VerifySheet pubkey={pubkey} onClose={() => setVerifying(false)} />}
       {reporting && <ReportSheet pubkey={person} onClose={() => setReporting(false)} />}
+      {shielded && (
+        <div className="secret-shield" role="status">
+          <IconLock size={34} strokeWidth={1.8} />
+          <p>{S.shield}</p>
+        </div>
+      )}
       {secret?.code && codeOpen && (
         <div className="sheet-backdrop" onClick={() => setCodeOpen(false)}>
           <div className="sheet" role="dialog" aria-label={S.code} onClick={(e) => e.stopPropagation()}>
@@ -505,6 +513,33 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       )}
     </div>
   )
+}
+
+/**
+ * Chat segreta: appena l'app perde il primo piano (multitasking, notifiche, altra finestra) lo
+ * schermo si copre, così l'anteprima che il sistema salva per il multitasking non la mostra.
+ */
+function useShield(on: boolean) {
+  const [hidden, setHidden] = useState(false)
+  useEffect(() => {
+    if (!on) return setHidden(false)
+    const hide = () => setHidden(true)
+    const check = () => setHidden(document.visibilityState !== 'visible')
+    const back = () => setHidden(false)
+    window.addEventListener('blur', hide)
+    window.addEventListener('pagehide', hide)
+    window.addEventListener('focus', back)
+    window.addEventListener('pageshow', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      window.removeEventListener('blur', hide)
+      window.removeEventListener('pagehide', hide)
+      window.removeEventListener('focus', back)
+      window.removeEventListener('pageshow', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [on])
+  return on && hidden
 }
 
 /** Nella chat normale: proposta di chat segreta in arrivo, o chat segreta già aperta con questa persona. */
@@ -588,6 +623,8 @@ type BubbleProps = {
   canReact: boolean
   picking: boolean
   onPick: (open: boolean) => void
+  /** Chat segreta: foto e video ricevuti si vedono solo tenendo premuto. */
+  hold?: boolean
 }
 
 /** Pressione lunga (touch) o tasto destro: apre la barra delle reazioni. */
@@ -618,7 +655,7 @@ function useLongPress(onLong: () => void) {
   }
 }
 
-function Bubble({ m, pubkey, onOpen, author, canReact, picking, onPick }: BubbleProps) {
+function Bubble({ m, pubkey, onOpen, author, canReact, picking, onPick, hold = false }: BubbleProps) {
   const L = useI18n().t.chat
   const press = useLongPress(() => canReact && onPick(true))
   const time = new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -653,7 +690,7 @@ function Bubble({ m, pubkey, onOpen, author, canReact, picking, onPick }: Bubble
       {m.kind === 'loc' && <LocBody m={m} />}
       {m.kind === 'meet' && <MeetBody m={m} pubkey={pubkey} />}
       {m.kind === 'media' && m.media === 'audio' && <VoiceBody m={m} />}
-      {m.kind === 'media' && m.media !== 'audio' && (m.ttl ? <TimedBody m={m} onOpen={() => onOpen(m.id)} /> : <MediaBody m={m} />)}
+      {m.kind === 'media' && m.media !== 'audio' && (m.ttl ? <TimedBody m={m} onOpen={() => onOpen(m.id)} /> : <MediaBody m={m} hold={hold && m.from === 'them'} />)}
       <span className="time">
         {time}
         {m.delivery && (
@@ -778,18 +815,77 @@ const pct = (p?: number) => `${Math.round((p ?? 0) * 100)}%`
 /** Foto e video ricevuti: niente menu "Salva", trascinamento, download, picture-in-picture. */
 const noSave = (e: React.SyntheticEvent) => e.preventDefault()
 
-function MediaBody({ m }: { m: MediaMsg }) {
+function MediaBody({ m, hold = false }: { m: MediaMsg; hold?: boolean }) {
   const { t } = useI18n()
   const L = t.chat
   const mine = m.from === 'me'
   const label = m.media === 'video' ? t.common.video : t.common.photo
+  const [held, setHeld] = useState(false)
+  const video = useRef<HTMLVideoElement>(null)
+  const show = (on: boolean) => {
+    setHeld(on)
+    const v = video.current
+    if (!v) return
+    if (on) void v.play().catch(() => {})
+    else v.pause()
+  }
+  // Lasciato il telefono (app in secondo piano, altra finestra): si richiude subito.
+  useEffect(() => {
+    if (!hold) return
+    const off = () => show(false)
+    window.addEventListener('blur', off)
+    document.addEventListener('visibilitychange', off)
+    return () => {
+      window.removeEventListener('blur', off)
+      document.removeEventListener('visibilitychange', off)
+    }
+  }, [hold])
+  // Tenere premuto: il dito resta sul contenuto, che si vede solo finché non si alza.
+  // Il tocco non arriva al fumetto (lì la pressione lunga apre le reazioni).
+  const holdProps = hold && m.url && m.state === 'ready'
+    ? {
+        onPointerDown: (e: React.PointerEvent) => {
+          e.preventDefault()
+          e.stopPropagation()
+          try {
+            ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+          } catch {
+            /* non supportato */
+          }
+          show(true)
+        },
+        onPointerUp: () => show(false),
+        onPointerCancel: () => show(false),
+        onLostPointerCapture: () => show(false),
+        onTouchStart: (e: React.TouchEvent) => e.stopPropagation(),
+        onKeyDown: (e: React.KeyboardEvent) => (e.key === ' ' || e.key === 'Enter') && (e.preventDefault(), show(true)),
+        onKeyUp: () => show(false),
+        onBlur: () => show(false),
+        tabIndex: 0,
+        role: 'button',
+        'aria-label': t.secret.holdHint,
+        'aria-pressed': held,
+      }
+    : {}
   return (
-    <div className="xfer nosave" onContextMenu={noSave} onDragStart={noSave}>
+    <div
+      className={`xfer nosave ${hold ? 'hold' : ''} ${held ? 'held' : ''}`}
+      onContextMenu={noSave}
+      onDragStart={noSave}
+      {...holdProps}
+    >
+      {hold && m.url && m.state === 'ready' && !held && (
+        <span className="hold-hint" aria-hidden>
+          <IconLock size={15} strokeWidth={2.2} /> {t.secret.holdHint}
+        </span>
+      )}
       {m.url &&
         (m.media === 'video' ? (
           <video
+            ref={video}
             src={m.url}
-            controls
+            controls={!hold}
+            loop={hold}
             playsInline
             preload="metadata"
             className={m.state === 'loading' ? 'dim' : ''}
