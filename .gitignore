@@ -27,4 +27,4 @@ dist-ssr
 release
 
 # Dati dei bot di esempio (chiave e stato)
-sdk/examples/.bar-data
+sdk/examples/.*-data

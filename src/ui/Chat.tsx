@@ -771,7 +771,8 @@ function Bubble({ m, pubkey, onOpen, author, canReact, picking, onPick, hold = f
       {m.kind === 'meet' && <MeetBody m={m} pubkey={pubkey} />}
       {m.kind === 'menu' && <CatalogBody m={m} />}
       {m.kind === 'media' && m.media === 'audio' && <VoiceBody m={m} />}
-      {m.kind === 'media' && m.media !== 'audio' && (m.ttl ? <TimedBody m={m} onOpen={() => onOpen(m.id)} /> : <MediaBody m={m} hold={hold && m.from === 'them'} />)}
+      {m.kind === 'media' && m.media === 'pdf' && <PdfBody m={m} />}
+      {m.kind === 'media' && m.media !== 'audio' && m.media !== 'pdf' && (m.ttl ? <TimedBody m={m} onOpen={() => onOpen(m.id)} /> : <MediaBody m={m} hold={hold && m.from === 'them'} />)}
       <span className="time">
         {time}
         {m.delivery && (
@@ -994,6 +995,32 @@ function MediaBody({ m, hold = false }: { m: MediaMsg; hold?: boolean }) {
         </span>
       )}
       {m.state === 'ready' && m.note && <span className="small muted-on">{m.note}</span>}
+    </div>
+  )
+}
+
+/** Documento PDF di un'attività: si apre nel visualizzatore del browser o si salva. */
+function PdfBody({ m }: { m: MediaMsg }) {
+  const { t } = useI18n()
+  const L = t.chat
+  const name = m.name ?? t.common.pdf
+  const kb = m.size ? (m.size > 1_000_000 ? `${(m.size / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(m.size / 1024))} KB`) : ''
+  return (
+    <div className="pdf-card">
+      <span className="pdf-icon" aria-hidden>
+        PDF
+      </span>
+      <span className="pdf-meta">
+        <span className="pdf-name">{name}</span>
+        <span className="pdf-sub">
+          {m.state === 'loading' ? L.downloading(pct(m.progress)) : m.state === 'failed' ? (m.note ?? L.unavailable(t.common.pdf)) : kb}
+        </span>
+      </span>
+      {m.state === 'ready' && m.url && (
+        <a className="pdf-open" href={m.url} target="_blank" rel="noopener noreferrer" download={name.endsWith('.pdf') ? name : `${name}.pdf`}>
+          {L.openPdf}
+        </a>
+      )}
     </div>
   )
 }

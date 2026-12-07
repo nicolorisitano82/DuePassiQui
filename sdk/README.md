@@ -4,8 +4,11 @@ Porta la tua attività su DuePassiQui con un bot che risponde ai clienti. Funzio
 negozi, parrucchieri, palestre, musei, B&B e servizi.
 
 Chi apre l'app vicino a te trova la tua attività nella sezione **Attività in zona**. Con un tocco ti
-scrive, e il bot risponde subito. Può mandare il menu o il catalogo, gli orari, la posizione e le
-risposte rapide.
+scrive, e il bot risponde subito. Può mandare:
+
+- il menu o il catalogo, come scheda nella chat, come PDF o come immagine;
+- un'immagine promozionale insieme al saluto;
+- gli orari, la posizione e le risposte rapide.
 
 - **Senza server e senza account.** Il bot è un programma Node che parla con i relay Nostr, come
   l'app. Le chat sono cifrate da un capo all'altro (NIP-17).
@@ -71,7 +74,30 @@ await bot.start()
 process.on('SIGINT', async () => (await bot.stop(), process.exit(0)))
 ```
 
-L'esempio completo, con prenotazione del tavolo, è [examples/bar.mjs](examples/bar.mjs).
+Esempi completi:
+
+- [examples/bar.mjs](examples/bar.mjs): un bar con il listino come scheda, la posizione e la
+  prenotazione del tavolo.
+- [examples/pizzeria.mjs](examples/pizzeria.mjs): una pizzeria che saluta con un'immagine
+  promozionale e manda il menu in PDF. Prende anche ordini da asporto con una conversazione
+  guidata. I file di esempio sono in [examples/assets](examples/assets).
+
+### Menu in PDF o immagine, saluto con promozione
+
+```js
+const bot = new Bot({
+  // ...
+  menuFile: './menu.pdf', // oppure './menu.jpg', o { data: bytes, name: 'menu.pdf' }
+  greeting: (chat) => ({
+    image: './promo.jpg', // inviata prima del testo
+    text: `Ciao ${chat.name}! Questa settimana: 2×1 sulle margherite.`,
+    quick: ['Menu', 'Ordina'],
+  }),
+})
+
+bot.hears('menu', (chat) => chat.sendMenu()) // la scheda (se c'è `catalog`) e il file
+bot.hears('volantino', (chat) => chat.sendImage('./volantino.png'))
+```
 
 ## API
 
@@ -83,10 +109,12 @@ L'esempio completo, con prenotazione del tavolo, è [examples/bar.mjs](examples/
 | `business` | `name` (2–24 caratteri), `description` (fino a 280), `kind`, `address?`, `hours?` (80 caratteri al massimo l'uno), `tags?` (fino a 5). |
 | `location` | `{ lat, lon }` dell'attività. |
 | `radiusKm` | Entro quanti km farti trovare. Ti vede chi è entro la sua distanza e la tua. |
-| `catalog` | Listino predefinito per `chat.sendCatalog()`. |
-| `greeting` | Primo messaggio a ogni cliente: una stringa, oppure `(chat) => string \| { text, quick }`. |
+| `catalog` | Listino predefinito per `chat.sendCatalog()` e `chat.sendMenu()`. |
+| `menuFile` | Menu come file, PDF o immagine, inviato da `chat.sendMenu()`. Accetta un percorso oppure `{ data, name }`. |
+| `greeting` | Primo messaggio a ogni cliente. Accetta una stringa, `{ text, image?, quick? }`, oppure una funzione `(chat) => …` che li restituisce. `image` viene inviata prima del testo. |
 | `quickReplies` | Risposte rapide predefinite: fino a 6, di 40 caratteri al massimo l'una. |
 | `relays` | Solo per le prove: un elenco di relay al posto di quelli pubblici. |
+| `blossom` | Server Blossom per immagini e PDF. Se manca usa gli stessi dell'app, che scarica solo da quelli. Per le prove: un server locale. |
 | `log` | Funzione di log, oppure `false` per silenziarlo. |
 
 ### Bot
@@ -114,7 +142,14 @@ L'esempio completo, con prenotazione del tavolo, è [examples/bar.mjs](examples/
   - Limiti: 12 sezioni e 120 voci in tutto.
 - `sendLocation({ lat?, lon?, acc?, minutes? })`: invia la posizione, quella dell'attività se non
   ne indichi un'altra. Resta visibile per `minutes` minuti (60 se non lo indichi).
-- `sendPhoto(jpeg)`: invia una foto piccola, già compressa, di 16 KB al massimo.
+- `sendImage(file)`: invia un'immagine JPEG, PNG, WebP o GIF, fino a 10 MB.
+- `sendPdf(file)`: invia un PDF, fino a 10 MB. Il nome del file compare nella chat.
+- `sendFile(file)`: riconosce il formato dai primi byte e invia l'immagine o il PDF.
+  - `file` è un percorso, dei byte (`Uint8Array`) oppure `{ data, name }`.
+  - Un JPEG sotto i 16 KB viaggia dentro il messaggio.
+  - Gli altri file vengono cifrati con AES-256-GCM e caricati su un server Blossom.
+  - Lo stesso file viene caricato una volta sola e riusato per tutti i clienti per 6 ore.
+- `sendMenu()`: invia la scheda `catalog` e il file `menuFile`, quelli che ci sono.
 - `close()`: chiude la chat. Il cliente può riscrivere quando vuole.
 - `name` e `description`: il profilo del cliente.
 
@@ -134,8 +169,12 @@ L'esempio completo, con prenotazione del tavolo, è [examples/bar.mjs](examples/
   - Contiene il profilo, la cella geohash e i relay dove il bot riceve.
   - Costa una proof-of-work di 16 bit, contro lo spam, e richiede il biglietto d'ingresso della chiave.
   - L'app lo cerca sugli stessi relay delle persone, scelti dalla zona.
-- Le chat usano lo stesso protocollo delle chat tra persone, con due differenze: il bot accetta da
-  solo, e i messaggi possono portare risposte rapide (`qr`) o un listino (`menu`).
+- Le chat usano lo stesso protocollo delle chat tra persone, con tre differenze:
+  - il bot accetta da solo;
+  - i messaggi possono portare risposte rapide (`qr`) o un listino (`menu`);
+  - il bot può mandare file PDF. L'app li accetta solo dalle attività.
+- I file vanno su Blossom cifrati, come le foto dell'app: il server vede solo byte casuali. La chiave
+  viaggia nel messaggio cifrato.
 - Dopo un riavvio il bot riprende le chat aperte: chiave e stato sono in `dataDir`.
 
 ## Prove senza pubblicare niente
@@ -146,11 +185,22 @@ Avvia un relay locale:
 docker run -d --rm --name dpq-relay -p 7777:8080 scsibug/nostr-rs-relay:0.8.13
 ```
 
-Avvia il bot di esempio su quel relay:
+Avvia un server Blossom di prova, che tiene i file in memoria:
 
 ```bash
-BOT_RELAY=ws://localhost:7777 npm run example
+npm run dev-blossom
 ```
 
-Avvia l'app in sviluppo con `npm run dev` dalla radice del repository. Poi, nella console del
-browser, imposta `localStorage['duepassiqui.devRelay'] = 'ws://localhost:7777'` e ricarica la pagina.
+Avvia un bot di esempio su quei server:
+
+```bash
+BOT_RELAY=ws://localhost:7777 BOT_BLOSSOM=http://localhost:3300 npm run example:pizzeria
+```
+
+Avvia l'app in sviluppo con `npm run dev` dalla radice del repository. Nella console del browser
+imposta i due server locali, poi ricarica la pagina:
+
+```js
+localStorage['duepassiqui.devRelay'] = 'ws://localhost:7777'
+localStorage['duepassiqui.devBlossom'] = 'http://localhost:3300'
+```

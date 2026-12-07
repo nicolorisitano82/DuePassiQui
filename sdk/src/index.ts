@@ -3,7 +3,7 @@
  *
  * Il bot si annuncia in zona come attività (non come persona), riceve le chat dei clienti,
  * accetta da solo e risponde: testo con risposte rapide, listino (menu, catalogo, servizi),
- * posizione, piccole foto. Tutto cifrato come le chat dell'app (NIP-17), senza server.
+ * posizione, immagini e PDF (es. il menu). Tutto cifrato come le chat dell'app (NIP-17), senza server.
  *
  * Il bot non può iniziare una chat: parla solo con chi gli scrive.
  */
@@ -17,6 +17,7 @@ import * as nip17 from 'nostr-tools/nip17'
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import {
   ACK_TIMEOUT_MS,
+  BLOSSOM_SERVERS,
   BIZ_POW,
   DEFAULT_RADIUS_KM,
   INBOX_POOL,
@@ -33,7 +34,8 @@ import {
   RELAY_AREA_PRECISION,
 } from '../../src/lib/config'
 import { areaOf, cellOf } from '../../src/lib/geoCells'
-import { decodePayload, encodePayload, isRadius, type ContentPayload, type Payload, type Radius } from '../../src/lib/protocol'
+import { decodePayload, encodePayload, IMAGE_MIME, isRadius, PDF_MIME, type ContentPayload, type Payload, type Radius } from '../../src/lib/protocol'
+import { loadFile, Uploader, type FileSource } from './media'
 import { probeRelays, rankRelays } from '../../src/lib/relays'
 import { ticketBits, TICKET_BITS, validTicket } from '../../src/lib/ticket'
 import {
@@ -51,7 +53,7 @@ import {
   type CatalogSection,
 } from '../../src/lib/biz'
 
-export { BIZ_KINDS, type BizInfo, type BizKind, type Catalog, type CatalogItem, type CatalogSection, type Radius }
+export { BIZ_KINDS, type FileSource, type BizInfo, type BizKind, type Catalog, type CatalogItem, type CatalogSection, type Radius }
 
 export type BotOptions = {
   /** Cartella dove il bot salva chiave, biglietto e stato (clienti, messaggi già visti). */
@@ -62,10 +64,18 @@ export type BotOptions = {
   location: { lat: number; lon: number }
   /** Entro quanti km farti trovare (1, 2, 5, 10, 20). Predefinito 2. */
   radiusKm?: Radius
-  /** Listino da inviare con `chat.sendCatalog()`. */
+  /** Listino da inviare con `chat.sendCatalog()` / `chat.sendMenu()`. */
   catalog?: Catalog
-  /** Primo messaggio dopo che un cliente scrive. Stringa, o funzione per personalizzarlo. */
-  greeting?: string | ((chat: Chat) => string | Reply | undefined)
+  /**
+   * Menu come file (PDF o immagine), inviato da `chat.sendMenu()` insieme al listino (se c'è).
+   * Percorso, oppure byte con nome: `{ data, name: 'menu.pdf' }`.
+   */
+  menuFile?: FileSource
+  /**
+   * Primo messaggio dopo che un cliente scrive: una stringa, `{ text, image?, quick? }` (con
+   * un'immagine promozionale prima del testo), o una funzione che li restituisce.
+   */
+  greeting?: string | Reply | ((chat: Chat) => string | Reply | undefined)
   /** Risposte rapide predefinite (pulsanti sotto i messaggi del bot). Max 6, 40 caratteri l'una. */
   quickReplies?: string[]
   /**
@@ -73,11 +83,21 @@ export type BotOptions = {
    * `ws://localhost:7777`). L'app deve usare gli stessi (in sviluppo: `duepassiqui.devRelay`).
    */
   relays?: string[]
+  /**
+   * Server Blossom per immagini e PDF (cifrati). Predefiniti: gli stessi dell'app, che scarica
+   * solo da quelli. Per le prove: un server locale (in sviluppo l'app usa `duepassiqui.devBlossom`).
+   */
+  blossom?: string[]
   /** Log diagnostico (predefinito: console). `false` per silenziare. */
   log?: ((msg: string) => void) | false
 }
 
-export type Reply = { text: string; quick?: string[] }
+export type Reply = {
+  text: string
+  quick?: string[]
+  /** Immagine inviata prima del testo (es. promozione del giorno). */
+  image?: FileSource
+}
 
 export type IncomingMessage =
   | { kind: 'text'; id: string; text: string }
@@ -131,11 +151,36 @@ export class Chat {
     const exp = Date.now() + (opts.minutes ?? 60) * 60_000
     return this.bot.deliver(this.pubkey, { t: 'loc', mid: randomHex(8), lat, lon, acc: opts.acc ?? 15, exp })
   }
-  /** Foto piccola: JPEG già compresso, al massimo ~16 KB (MAX_PHOTO_B64 in base64). */
+  /**
+   * Immagine (JPEG, PNG, WebP, GIF fino a 10 MB) o PDF: percorso o byte. Un JPEG piccolo viaggia
+   * dentro il messaggio; il resto viene cifrato e caricato su Blossom (una volta, poi riusato).
+   */
+  async sendFile(src: FileSource): Promise<boolean> {
+    const f = await loadFile(src)
+    const inline = f.mime === IMAGE_MIME ? `data:image/jpeg;base64,${Buffer.from(f.bytes).toString('base64')}` : ''
+    if (inline && inline.length <= MAX_PHOTO_B64 + 23) return this.bot.deliver(this.pubkey, { t: 'img', mid: randomHex(8), data: inline })
+    const ref = await this.bot.uploader.upload(f)
+    const name = f.mime === PDF_MIME ? (f.name ?? 'menu.pdf') : undefined
+    return this.bot.deliver(this.pubkey, { t: 'blob', mid: randomHex(8), ...ref, ...(name ? { name } : {}) })
+  }
+  /** Immagine: vedi `sendFile`. */
+  sendImage(src: FileSource): Promise<boolean> {
+    return this.sendFile(src)
+  }
+  /** PDF (es. il menu). Il nome si vede nella chat: `{ data, name }` o il nome del file. */
+  sendPdf(src: FileSource): Promise<boolean> {
+    return this.sendFile(src)
+  }
+  /** @deprecated usa `sendImage`. */
   sendPhoto(jpeg: Uint8Array): Promise<boolean> {
-    const data = `data:image/jpeg;base64,${Buffer.from(jpeg).toString('base64')}`
-    if (data.length > MAX_PHOTO_B64 + 23) throw new Error(`Foto troppo grande: massimo ${Math.floor((MAX_PHOTO_B64 * 3) / 4 / 1024)} KB`)
-    return this.bot.deliver(this.pubkey, { t: 'img', mid: randomHex(8), data })
+    return this.sendFile(jpeg)
+  }
+  /** Il menu: il listino (se c'è nelle opzioni) e il file del menu (se c'è). */
+  async sendMenu(): Promise<boolean> {
+    let ok = false
+    if (this.bot.catalog) ok = await this.sendCatalog()
+    if (this.bot.opts.menuFile) ok = (await this.sendFile(this.bot.opts.menuFile)) || ok
+    return ok
   }
   /** Chiude la conversazione (il cliente può riscrivere quando vuole). */
   close(): Promise<void> {
@@ -185,6 +230,7 @@ export class Bot extends EventEmitter {
   private routes: { test: (text: string) => boolean; fn: Handler }[] = []
   private chats = new Map<string, Chat>()
   private log: (msg: string) => void
+  readonly uploader: Uploader
 
   constructor(opts: BotOptions) {
     super()
@@ -206,6 +252,7 @@ export class Bot extends EventEmitter {
     this.cell = cellOf({ lat, lon, acc: 0 })
     this.presencePool = opts.relays?.length ? opts.relays : PRESENCE_POOL
     this.inboxPool = opts.relays?.length ? opts.relays : INBOX_POOL
+    this.uploader = new Uploader(opts.blossom?.length ? opts.blossom : BLOSSOM_SERVERS, () => this.sk)
     this.log = opts.log === false ? () => {} : (opts.log ?? ((m) => console.log(`[bot] ${m}`)))
   }
 
@@ -226,6 +273,8 @@ export class Bot extends EventEmitter {
   /** Avvia: chiave, verifica dei relay, annuncio in zona ogni 20 s, ascolto dei messaggi. */
   async start(): Promise<void> {
     if (this.pool) return
+    // File del menu: errore subito (percorso sbagliato, formato non supportato), non al primo cliente.
+    if (this.opts.menuFile) await loadFile(this.opts.menuFile)
     await this.loadKey()
     await this.loadState()
     this.pool = new SimplePool()
@@ -523,8 +572,12 @@ export class Bot extends EventEmitter {
     const g = this.opts.greeting
     const r = typeof g === 'function' ? g(chat) : g
     if (!r) return
-    if (typeof r === 'string') await chat.reply(r)
-    else await chat.reply(r.text, { quick: r.quick })
+    if (typeof r === 'string') return void (await chat.reply(r))
+    if (r.image) {
+      // L'immagine prima: il testo (con le risposte rapide) resta l'ultimo messaggio.
+      await chat.sendImage(r.image).catch((e) => this.log(`immagine del saluto non inviata: ${(e as Error).message}`))
+    }
+    await chat.reply(r.text, { quick: r.quick })
   }
 }
 

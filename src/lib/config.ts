@@ -147,7 +147,21 @@ export const RESUME_AFTER_HIDDEN_MS = 5_000
  * Chi riceve scarica SOLO da questi host: un link arbitrario permetterebbe all'altra persona
  * di scoprire il tuo IP con un server suo.
  */
-export const BLOSSOM_SERVERS = [
+/**
+ * Solo in sviluppo: `localStorage['duepassiqui.devBlossom'] = 'http://localhost:3300'` fa passare
+ * foto e documenti da un server Blossom locale (es. `sdk/scripts/dev-blossom.mjs`).
+ */
+const DEV_BLOSSOM: string | null = import.meta.env.DEV
+  ? (() => {
+      try {
+        return localStorage.getItem('duepassiqui.devBlossom')
+      } catch {
+        return null
+      }
+    })()
+  : null
+
+export const BLOSSOM_SERVERS = DEV_BLOSSOM ? [DEV_BLOSSOM] : [
   'https://nostr.download',
   'https://blossom.yakihonne.com',
   'https://blossom.data.haus',

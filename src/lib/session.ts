@@ -61,6 +61,7 @@ import {
   isVideoMime,
   isAudioMime,
   GIF_MIME,
+  PDF_MIME,
   isAvKind,
   IMAGE_MIME,
   maxBytesFor,
@@ -138,7 +139,9 @@ export type Msg =
   | (Base & {
       from: From
       kind: 'media'
-      media: 'image' | 'video' | 'audio'
+      media: 'image' | 'video' | 'audio' | 'pdf' // pdf: documento di un'attività (menu, listino)
+      name?: string // pdf: nome del file
+      size?: number // pdf: dimensione (byte)
       state: 'loading' | 'ready' | 'failed'
       url?: string // object URL o data URL (assente per i contenuti a tempo già visti)
       progress?: number // 0..1 durante lo scaricamento
@@ -1562,9 +1565,13 @@ class Session {
   /** `from`: la conversazione (persona o gruppo). `author`: nei gruppi, chi ha inviato il file. */
   private async receiveBlob(from: string, p: Extract<Payload, { t: 'blob' }>, author?: string) {
     const epoch = this.epoch
-    const media = isVideoMime(p.mime) ? 'video' : isAudioMime(p.mime) ? 'audio' : 'image'
+    const pdf = p.mime === PDF_MIME
+    // Documenti solo dalle attività: da una persona qualunque un PDF è un rischio inutile.
+    if (pdf && (author || !this.state.convs[from]?.biz)) return
+    const media = pdf ? 'pdf' : isVideoMime(p.mime) ? 'video' : isAudioMime(p.mime) ? 'audio' : 'image'
     this.pushMsg(from, {
       id: p.mid, at: Date.now(), from: 'them', kind: 'media', media, state: 'loading', progress: 0, gif: p.mime === GIF_MIME,
+      ...(pdf ? { name: p.name ?? 'menu.pdf', size: p.size - 16 } : {}),
       ...(author ? { author } : {}),
       ...(p.ttl ? { ttl: p.ttl } : {}),
     })

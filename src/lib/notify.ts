@@ -142,6 +142,8 @@ function preview(c: Conv, m: Msg | undefined): string {
             ? `📋 ${m.cat.title}`
           : m.media === 'audio'
             ? T.common.voice
+          : m.media === 'pdf'
+            ? `📄 ${m.name ?? T.common.pdf}`
             : m.ttl
           ? T.common.timed(m.media === 'video' ? T.common.video : T.common.photo)
           : m.gif

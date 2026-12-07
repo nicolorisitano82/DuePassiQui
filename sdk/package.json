@@ -18,7 +18,9 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc -p tsconfig.json",
-    "example": "node examples/bar.mjs"
+    "example": "node examples/bar.mjs",
+    "example:pizzeria": "node examples/pizzeria.mjs",
+    "dev-blossom": "node scripts/dev-blossom.mjs"
   },
   "dependencies": {
     "@noble/hashes": "^2.0.1",

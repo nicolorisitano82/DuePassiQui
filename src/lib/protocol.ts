@@ -147,7 +147,24 @@ export const AUDIO_MIMES = ['audio/webm', 'audio/mp4', 'audio/ogg'] as const
 export const isAudioMime = (m: string): m is (typeof AUDIO_MIMES)[number] => (AUDIO_MIMES as readonly string[]).includes(m)
 /** Durata massima di un vocale (s). */
 export const MAX_VOICE_S = 60
-export type MediaMime = typeof IMAGE_MIME | typeof GIF_MIME | (typeof VIDEO_MIMES)[number] | (typeof AUDIO_MIMES)[number]
+/** PNG e WebP: li inviano le attività (file già pronti, senza ricompressione). */
+export const STILL_MIMES = ['image/png', 'image/webp'] as const
+export const isStillMime = (m: string): m is (typeof STILL_MIMES)[number] => (STILL_MIMES as readonly string[]).includes(m)
+/** Documenti PDF (menu, listini): solo dalle attività. */
+export const PDF_MIME = 'application/pdf'
+export type MediaMime =
+  | typeof IMAGE_MIME
+  | typeof GIF_MIME
+  | typeof PDF_MIME
+  | (typeof STILL_MIMES)[number]
+  | (typeof VIDEO_MIMES)[number]
+  | (typeof AUDIO_MIMES)[number]
+/** Nome di un documento: senza percorsi né caratteri di controllo. */
+export const cleanFileName = (x: unknown): string | undefined => {
+  if (typeof x !== 'string') return undefined
+  const n = x.replace(/[\p{Cc}/\\]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 80)
+  return n || undefined
+}
 export const isVideoMime = (m: string): m is (typeof VIDEO_MIMES)[number] =>
   (VIDEO_MIMES as readonly string[]).includes(m)
 
@@ -177,6 +194,7 @@ export type Payload =
       key: string
       iv: string
       mime: MediaMime
+      name?: string // documenti: nome del file
       ttl?: ViewTimer
       dur?: number // vocali: durata in secondi (i file registrati spesso non la riportano)
     }
@@ -367,12 +385,14 @@ export function decodePayload(content: string): Payload | null {
       return { t: 'img', mid: c.mid, data: c.data, ...(ttl ? { ttl } : {}) }
     case 'blob': {
       if (!isMid(c.mid) || typeof c.url !== 'string' || !isHex64(c.sha256) || !isNum(c.size)) return null
-      if (typeof c.mime !== 'string' || !(c.mime === IMAGE_MIME || c.mime === GIF_MIME || isVideoMime(c.mime) || isAudioMime(c.mime))) return null
+      if (typeof c.mime !== 'string' || !(c.mime === IMAGE_MIME || c.mime === GIF_MIME || c.mime === PDF_MIME || isStillMime(c.mime) || isVideoMime(c.mime) || isAudioMime(c.mime))) return null
       const mime = c.mime as MediaMime
       if (c.size <= 0 || c.size > maxBytesFor(mime) || !isB64(c.key, 32) || !isB64(c.iv, 12)) return null
       const dur = isAudioMime(mime) && isNum(c.dur) && c.dur > 0 && c.dur <= MAX_VOICE_S + 2 ? { dur: c.dur } : {}
+      const name = mime === PDF_MIME ? cleanFileName(c.name) : undefined
       return {
         t: 'blob', mid: c.mid, url: c.url, sha256: c.sha256, size: c.size, key: c.key, iv: c.iv, mime,
+        ...(name ? { name } : {}),
         ...(ttl ? { ttl } : {}),
         ...dur,
       }

@@ -1,7 +1,7 @@
 import { finalizeEvent } from 'nostr-tools/pure'
 import { createDeleteAuth, createUploadAuth, encodeAuthorizationHeader } from 'nostr-tools/nipb7'
 import { BLOSSOM_SERVERS } from './config'
-import { isAudioMime, isVideoMime, maxBytesFor, type MediaMime } from './protocol'
+import { isAudioMime, isVideoMime, maxBytesFor, PDF_MIME, type MediaMime } from './protocol'
 import { probeVideo } from './video'
 import { tr } from '../i18n'
 
@@ -84,7 +84,9 @@ export async function deleteUploaded(u: Uploaded, sk: Uint8Array): Promise<void>
 export function isAllowedBlobUrl(url: string): boolean {
   try {
     const u = new URL(url)
-    return u.protocol === 'https:' && BLOSSOM_SERVERS.some((s) => new URL(s).host === u.host)
+    // In sviluppo anche http (server Blossom locale); nel sito compilato solo https.
+    const okProto = u.protocol === 'https:' || (import.meta.env.DEV && u.protocol === 'http:')
+    return okProto && BLOSSOM_SERVERS.some((s) => new URL(s).host === u.host)
   } catch {
     return false
   }
@@ -128,7 +130,10 @@ export async function downloadDecrypt(ref: BlobRef, onProgress?: (fraction: numb
     throw new Error(tr().err.undecryptable)
   }
   const blob = new Blob([plain], { type: ref.mime })
-  if (video) {
+  if (ref.mime === PDF_MIME) {
+    // Documento: deve iniziare come un PDF. Lo apre il visualizzatore del browser, isolato.
+    if (String.fromCharCode(...new Uint8Array(plain.slice(0, 5))) !== '%PDF-') throw new Error(tr().err.notPdf)
+  } else if (video) {
     await probeVideo(blob) // lancia se non è un video leggibile
   } else if (isAudioMime(ref.mime)) {
     // Vocale: lo legge l'elemento <audio>; i primi byte devono essere di un contenitore audio noto.

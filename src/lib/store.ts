@@ -46,7 +46,7 @@ export const fromHex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) 
 function storableMsg(m: Msg): Msg {
   if (m.kind !== 'media') return m
   const c = tr().common
-  const what = m.media === 'video' ? c.video : c.photo
+  const what = m.media === 'video' ? c.video : m.media === 'pdf' ? c.pdf : c.photo
   if (m.ttl) {
     // Un contenuto a tempo non aperto non si potrà più aprire: lo si dichiara chiuso.
     return { ...m, url: undefined, viewingUntil: undefined, opened: m.from === 'them' ? true : m.opened, progress: undefined }
