@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { VIEW_TIMERS } from '../lib/config'
 import { MAX_MEET_PLACE, REACTIONS, type Reaction, type ViewTimer } from '../lib/protocol'
 import type { Tab } from '../App'
-import { session, type Delivery, type Msg } from '../lib/session'
+import { session, type Conv, type Delivery, type Msg } from '../lib/session'
 import { useI18n } from '../i18n'
 import { downloadGif, type Gif } from '../lib/gifs'
 import { GifPicker } from './GifPicker'
@@ -74,6 +74,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const active = conv.status === 'active'
   const group = conv.group
   const secret = conv.secret
+  const biz = conv.biz
   const S = t.secret
   /** La persona dietro la conversazione (nelle chat segrete non è la chiave della conversazione). */
   const person = secret?.peer ?? pubkey
@@ -157,7 +158,12 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               group ? L.typingWho(typers) : L.typing
             ) : (
               <>
-            {secret ? (
+            {biz ? (
+              <span className="biz-tag">
+                {t.biz.kinds[biz.kind]}
+                {biz.address ? ` · ${biz.address}` : ''}
+              </span>
+            ) : secret ? (
               <span className="secret-tag">
                 <IconLock size={12} strokeWidth={2.2} />{' '}
                 {active ? S.sub : conv.status === 'outgoing' ? S.waiting : conv.status === 'incoming' ? S.request : S.ended}
@@ -215,7 +221,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             <IconGroup size={23} />
           </button>
         )}
-        {!group && !secret && active && config.calls.enabled && (
+        {!group && !secret && !biz && active && config.calls.enabled && (
           <>
             <button className="icon accent" onClick={() => void session.calls.start(pubkey, false)} aria-label={t.call.startVoice} title={t.call.startVoice}>
               <IconPhone size={21} />
@@ -244,6 +250,16 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
                     {group.event ? G.deleteEvent : G.delete}
                   </button>
                 )}
+              </>
+            ) : biz ? (
+              <>
+                <button onClick={() => session.closeChat(pubkey)}>{L.close}</button>
+                <button className="danger" onClick={() => session.block(pubkey)}>
+                  {L.block}
+                </button>
+                <button className="danger" onClick={() => setReporting(true)}>
+                  {t.report.action}
+                </button>
               </>
             ) : secret ? (
               <>
@@ -282,13 +298,13 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
 
       {!wide && <Switcher current={pubkey} openChat={openChat} goTab={goTab} />}
       {!group && <ReportWarn pubkey={person} />}
-      {!group && !secret && <SecretBar pubkey={pubkey} openChat={openChat} />}
-      {!group && !secret && active && <NearBar pubkey={pubkey} />}
-      {!group && !secret && active && <RouletteBar pubkey={pubkey} />}
-      {!group && !secret && <SafeGuardBanner pubkey={pubkey} />}
-      {!group && !secret && safeOpen && <SafeSheet withKey={pubkey} onClose={() => setSafeOpen(false)} />}
-      {!group && !secret && active && !beacon && <BeaconBanner pubkey={pubkey} onOpen={() => setBeacon(true)} />}
-      {!group && !secret && active && beacon && <BeaconScreen pubkey={pubkey} onClose={() => setBeacon(false)} />}
+      {!group && !secret && !biz && <SecretBar pubkey={pubkey} openChat={openChat} />}
+      {!group && !secret && !biz && active && <NearBar pubkey={pubkey} />}
+      {!group && !secret && !biz && active && <RouletteBar pubkey={pubkey} />}
+      {!group && !secret && !biz && <SafeGuardBanner pubkey={pubkey} />}
+      {!group && !secret && !biz && safeOpen && <SafeSheet withKey={pubkey} onClose={() => setSafeOpen(false)} />}
+      {!group && !secret && !biz && active && !beacon && <BeaconBanner pubkey={pubkey} onOpen={() => setBeacon(true)} />}
+      {!group && !secret && !biz && active && beacon && <BeaconScreen pubkey={pubkey} onClose={() => setBeacon(false)} />}
 
       {group && active && <DiscoBar gid={pubkey} />}
       {group && running && config.calls.enabled && (
@@ -370,6 +386,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             />
           )
         })}
+        {biz && active && <QuickReplies conv={conv} />}
         {busy && <div className="sys">{busy}</div>}
         <div ref={endRef} />
       </div>
@@ -669,6 +686,55 @@ function useLongPress(onLong: () => void) {
   }
 }
 
+/** Listino di un'attività (menu, catalogo, servizi). */
+function CatalogBody({ m }: { m: Extract<Msg, { kind: 'menu' }> }) {
+  return (
+    <div className="catalog">
+      <div className="catalog-title">{m.cat.title}</div>
+      {m.cat.sections.map((s, i) => (
+        <div key={i} className="catalog-sec">
+          {s.n && <div className="catalog-sec-title">{s.n}</div>}
+          {s.items.map((it, j) => (
+            <div key={j} className="catalog-item">
+              <div className="catalog-row">
+                <span className="catalog-name">{it.n}</span>
+                {it.p && <span className="catalog-price">{it.p}</span>}
+              </div>
+              {it.d && <div className="catalog-desc">{it.d}</div>}
+            </div>
+          ))}
+        </div>
+      ))}
+      {m.cat.note && <div className="catalog-note">{m.cat.note}</div>}
+    </div>
+  )
+}
+
+/** Risposte rapide proposte dall'attività: un tocco e partono. */
+function QuickReplies({ conv }: { conv: Conv }) {
+  // Dopo l'ultima risposta dell'attività: le scelte del suo ultimo messaggio di testo (un listino o
+  // una posizione arrivati dopo non le tolgono; un testo senza scelte sì).
+  const msgs = conv.messages.filter((m) => m.from !== 'system')
+  if (msgs.at(-1)?.from !== 'them') return null
+  let list: string[] | undefined
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i]
+    if (m.from !== 'them' || m.kind !== 'text') continue
+    list = m.qr
+    break
+  }
+  if (!list?.length) return null
+  return (
+    <div className="quick-replies">
+      {list.map((q) => (
+        <button key={q} className="chip" onClick={() => session.sendText(conv.pubkey, q)}>
+          {q}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function Bubble({ m, pubkey, onOpen, author, canReact, picking, onPick, hold = false }: BubbleProps) {
   const L = useI18n().t.chat
   const press = useLongPress(() => canReact && onPick(true))
@@ -703,6 +769,7 @@ function Bubble({ m, pubkey, onOpen, author, canReact, picking, onPick, hold = f
       {m.kind === 'text' && <span className="text">{m.text}</span>}
       {m.kind === 'loc' && <LocBody m={m} />}
       {m.kind === 'meet' && <MeetBody m={m} pubkey={pubkey} />}
+      {m.kind === 'menu' && <CatalogBody m={m} />}
       {m.kind === 'media' && m.media === 'audio' && <VoiceBody m={m} />}
       {m.kind === 'media' && m.media !== 'audio' && (m.ttl ? <TimedBody m={m} onOpen={() => onOpen(m.id)} /> : <MediaBody m={m} hold={hold && m.from === 'them'} />)}
       <span className="time">

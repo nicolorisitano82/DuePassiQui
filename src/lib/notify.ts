@@ -138,6 +138,8 @@ function preview(c: Conv, m: Msg | undefined): string {
         ? T.common.location
         : m.kind === 'meet'
           ? T.meet.preview(m.place)
+          : m.kind === 'menu'
+            ? `📋 ${m.cat.title}`
           : m.media === 'audio'
             ? T.common.voice
             : m.ttl

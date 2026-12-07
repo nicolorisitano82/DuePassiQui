@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import type { BizKind } from './lib/biz'
 
 /**
  * Lingua dell'interfaccia: italiano e inglese.
@@ -734,6 +735,16 @@ const it = {
     similarHint: 'Nickname o descrizione quasi uguali a un profilo bloccato in passato. Può essere un caso.',
     hidden: (n: number) => (n === 1 ? '1 persona nascosta dal filtro Fiducia.' : `${n} persone nascoste dal filtro Fiducia.`),
     preparing: 'Preparo il biglietto d’ingresso…',
+  },
+  biz: {
+    inZone: 'Attività in zona',
+    badge: 'Attività',
+    write: 'Scrivi',
+    hint: 'Bar, negozi e servizi qui vicino. Rispondono da soli: menu, orari, prenotazioni.',
+    kinds: {
+      bar: 'Bar', food: 'Ristorante', shop: 'Negozio', beauty: 'Bellezza', health: 'Salute',
+      sport: 'Sport', culture: 'Cultura', lodging: 'Alloggio', service: 'Servizi', other: 'Attività',
+    } as Record<BizKind, string>,
   },
   secret: {
     action: 'Chat segreta',
@@ -1687,6 +1698,16 @@ const en: Dict = {
     similarHint: 'Nickname or description almost identical to a profile you blocked before. It may be a coincidence.',
     hidden: (n: number) => (n === 1 ? '1 person hidden by your Trust filter.' : `${n} people hidden by your Trust filter.`),
     preparing: 'Preparing entry ticket…',
+  },
+  biz: {
+    inZone: 'Businesses nearby',
+    badge: 'Business',
+    write: 'Message',
+    hint: 'Bars, shops and services close by. They answer on their own: menu, hours, bookings.',
+    kinds: {
+      bar: 'Bar', food: 'Restaurant', shop: 'Shop', beauty: 'Beauty', health: 'Health',
+      sport: 'Sport', culture: 'Culture', lodging: 'Lodging', service: 'Services', other: 'Business',
+    },
   },
   secret: {
     action: 'Secret chat',

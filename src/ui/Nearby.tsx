@@ -12,7 +12,7 @@ import { AVAILABILITY, type AvailabilityKind, type Presence } from '../lib/proto
 import { ReportSheet, ReportWarn } from './Report'
 import { Board, ZoneGroups } from './Zone'
 import { useI18n } from '../i18n'
-import { Badge, ConvBadge, GroupBadge, Tags, ago, convPreview, lastMessage, memberNick, useSession, useTick } from './common'
+import { Badge, BizBadge, ConvBadge, GroupBadge, Tags, ago, convPreview, lastMessage, memberNick, useSession, useTick } from './common'
 
 const PAGE = 30
 
@@ -91,6 +91,7 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
         <>
       <Welcome />
       <Availability />
+      <BizList openChat={openChat} />
       <section>
         <h2 className="section-title">
           {L.inZone} <span className="count">{peers.length}</span>
@@ -451,6 +452,54 @@ function PeerCard({ peer, onSent }: { peer: Presence; onSent: () => void }) {
         </div>
       )}
     </div>
+  )
+}
+
+/** Attività in zona (bot dell'SDK): si scrive con un tocco, rispondono da sole. */
+function BizList({ openChat }: { openChat: (pk: string) => void }) {
+  const st = useSession()
+  const { t } = useI18n()
+  const B = t.biz
+  const list = Object.values(st.biz).sort((a, b) => a.name.localeCompare(b.name))
+  if (!list.length) return null
+  return (
+    <section>
+      <h2 className="section-title">
+        {B.inZone} <span className="count">{list.length}</span>
+      </h2>
+      <p className="muted small biz-hint">{B.hint}</p>
+      {list.map((b) => (
+        <div key={b.pubkey} className="card person biz">
+          <div className="row">
+            <BizBadge kind={b.kind} />
+            <div className="grow">
+              <div className="who">{b.name}</div>
+              <p className="biz-meta">
+                {B.kinds[b.kind]}
+                {b.address ? ` · ${b.address}` : ''}
+                {b.hours ? ` · ${b.hours}` : ''}
+              </p>
+              <p className="desc">{b.description}</p>
+              <Tags tags={b.tags} />
+            </div>
+          </div>
+          <div className="actions">
+            <button className="ghost small" onClick={() => session.block(b.pubkey)}>
+              {t.peers.hide}
+            </button>
+            <button
+              className="primary"
+              onClick={async () => {
+                await session.contactBiz(b.pubkey)
+                openChat(b.pubkey)
+              }}
+            >
+              {B.write}
+            </button>
+          </div>
+        </div>
+      ))}
+    </section>
   )
 }
 

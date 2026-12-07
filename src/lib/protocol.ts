@@ -1,6 +1,7 @@
 import { getPow } from 'nostr-tools/nip13'
 import { validTicket } from './ticket'
 import { validAnswer, validOffer } from './secret'
+import { cleanCatalog, cleanQuick, type Catalog } from './biz'
 import type { NostrEvent } from 'nostr-tools/pure'
 import {
   APP_TAG,
@@ -163,7 +164,8 @@ export type Payload =
   | { t: 'acc' } // accettata
   | { t: 'dec' } // rifiutata
   | { t: 'bye' } // chat chiusa
-  | { t: 'msg'; mid: string; text: string }
+  | { t: 'msg'; mid: string; text: string; qr?: string[] } // qr: risposte rapide (solo dalle attività)
+  | { t: 'menu'; mid: string; cat: Catalog } // listino di un'attività (menu, catalogo, servizi)
   | { t: 'loc'; mid: string; lat: number; lon: number; acc: number; exp: number } // posizione precisa, a tempo
   | { t: 'img'; mid: string; data: string; ttl?: ViewTimer } // foto piccola inline (ripiego), data URL JPEG
   | {
@@ -255,7 +257,7 @@ export type CallEndReason = 'hangup' | 'decline' | 'busy' | 'failed' | 'timeout'
 const CALL_END: CallEndReason[] = ['hangup', 'decline', 'busy', 'failed', 'timeout']
 const isSdp = (x: unknown): x is string => typeof x === 'string' && x.startsWith('v=0') && x.length < 20_000
 
-export type ContentPayload = Extract<Payload, { mid: string }> & { t: 'msg' | 'loc' | 'img' | 'blob' | 'meet' }
+export type ContentPayload = Extract<Payload, { mid: string }> & { t: 'msg' | 'loc' | 'img' | 'blob' | 'meet' | 'menu' }
 
 /** Reazioni possibili: un insieme fisso, così nessuno può mandare testo arbitrario al posto di un'emoji. */
 export const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🔥'] as const
@@ -349,7 +351,11 @@ export function decodePayload(content: string): Payload | null {
       return isMid(c.mid) ? { t: c.t, mid: c.mid } : null
     case 'msg':
       if (!isMid(c.mid) || typeof c.text !== 'string' || !c.text.trim()) return null
-      return { t: 'msg', mid: c.mid, text: c.text.slice(0, MAX_MESSAGE) }
+      return { t: 'msg', mid: c.mid, text: c.text.slice(0, MAX_MESSAGE), ...(cleanQuick(c.qr) ? { qr: cleanQuick(c.qr) } : {}) }
+    case 'menu': {
+      const cat = cleanCatalog(c.cat)
+      return isMid(c.mid) && cat ? { t: 'menu', mid: c.mid, cat } : null
+    }
     case 'loc':
       if (!isMid(c.mid) || !isNum(c.lat) || !isNum(c.lon) || !isNum(c.acc) || !isNum(c.exp)) return null
       if (Math.abs(c.lat) > 90 || Math.abs(c.lon) > 180) return null

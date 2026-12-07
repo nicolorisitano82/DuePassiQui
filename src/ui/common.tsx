@@ -5,6 +5,7 @@ import type { Radius } from '../lib/protocol'
 import { session, type Conv, type Msg } from '../lib/session'
 import { browserLang, setLangPref, tr, useI18n, type LangPref } from '../i18n'
 import { IconLock } from './icons'
+import type { BizKind } from '../lib/biz'
 
 export function useSession() {
   return useSyncExternalStore(session.subscribe, session.getState)
@@ -76,8 +77,22 @@ export function GroupBadge({ conv, size = 46 }: { conv: Conv; size?: number }) {
   )
 }
 
+const BIZ_EMOJI: Record<BizKind, string> = {
+  bar: '☕', food: '🍽️', shop: '🛍️', beauty: '💇', health: '⚕️', sport: '🏋️', culture: '🎭', lodging: '🛏️', service: '🛠️', other: '🏪',
+}
+
+/** Avatar di un'attività: icona della categoria, in un quadrato (le persone hanno il cerchio). */
+export function BizBadge({ kind, size = 46 }: { kind: BizKind; size?: number }) {
+  return (
+    <span className="biz-badge" style={{ width: size, height: size, fontSize: Math.round(size * 0.5) }} aria-hidden>
+      {BIZ_EMOJI[kind]}
+    </span>
+  )
+}
+
 /** Avatar di una conversazione: persona o gruppo. */
 export function ConvBadge({ conv, size = 46 }: { conv: Conv; size?: number }) {
+  if (conv.biz) return <BizBadge kind={conv.biz.kind} size={size} />
   if (conv.secret) {
     return (
       <span className="secret-badge" style={{ width: size, height: size }}>
@@ -117,6 +132,7 @@ export function msgPreview(m: Msg | undefined): string {
   const c = tr().common
   if (m.kind === 'loc') return c.location
   if (m.kind === 'meet') return tr().meet.preview(m.place)
+  if (m.kind === 'menu') return `📋 ${m.cat.title}`
   if (m.media === 'audio') return c.voice
   const what = m.gif ? 'GIF' : m.media === 'video' ? c.video : c.photo
   return m.ttl ? c.timed(what) : what

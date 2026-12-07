@@ -25,3 +25,6 @@ dist-ssr
 
 # Pacchetto per Altervista (npm run release)
 release
+
+# Dati dei bot di esempio (chiave e stato)
+sdk/examples/.bar-data

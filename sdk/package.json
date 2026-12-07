@@ -1,0 +1,33 @@
+{
+  "name": "duepassiqui-bot",
+  "version": "0.1.0",
+  "description": "SDK per portare un'attività (bar, negozio, servizio) su DuePassiQui con un bot che risponde ai clienti",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "dist/index.js",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "example": "node examples/bar.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.0.1",
+    "ngeohash": "^0.6.4",
+    "nostr-tools": "^2.26.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "esbuild": "^0.25.0",
+    "typescript": "~5.8.3"
+  }
+}

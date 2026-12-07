@@ -3,6 +3,15 @@
 /** Kind effimero (20000-29999): i relay lo inoltrano ma non lo salvano. */
 export const KIND_PRESENCE = 20777
 
+/**
+ * Kind effimero degli annunci delle attività (bar, negozi, servizi…), pubblicati dai bot creati con
+ * l'SDK. Kind a parte: le versioni dell'app che non li conoscono li ignorano, così un'attività non
+ * compare mai come una persona.
+ */
+export const KIND_BIZ = 20778
+/** Proof-of-work di ogni annuncio di attività: più caro di quello delle persone, contro lo spam. */
+export const BIZ_POW = 16
+
 /** Kind effimero usato solo per verificare i relay all'avvio. */
 export const KIND_PROBE = 20779
 

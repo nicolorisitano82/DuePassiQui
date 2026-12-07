@@ -9,6 +9,7 @@ import {
   BLOB_DELETE_AFTER_MS,
   INBOX_POOL,
   KIND_PRESENCE,
+  KIND_BIZ,
   LOCATION_SHARE_TTL_MS,
   MAX_GROUP_MEMBERS,
   MAX_PENDING_REQUESTS,
@@ -88,6 +89,7 @@ import { lightwave } from './lightwave'
 import { addStar } from './stars'
 import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from './store'
 import { tr } from '../i18n'
+import { parseBiz, type Biz, type BizKind, type Catalog } from './biz'
 import { blockedForever, longIdentity, longKey, rememberBlock, rememberMet, saveTicket, trust } from './identity'
 import { mineTicket, validTicket } from './ticket'
 import { acceptOffer, finishOffer, makeOffer, open as openSealed, seal, wipe, type Keys, type Offer, type OfferPriv, type Sealed } from './secret'
@@ -130,7 +132,8 @@ type From = 'me' | 'them'
 type Base = { id: string; at: number; author?: string; reactions?: Record<string, string> }
 
 export type Msg =
-  | (Base & { from: From; kind: 'text'; text: string; delivery?: Delivery })
+  | (Base & { from: From; kind: 'text'; text: string; delivery?: Delivery; qr?: string[] }) // qr: risposte rapide di un'attività
+  | (Base & { from: From; kind: 'menu'; cat: Catalog; delivery?: Delivery }) // listino di un'attività
   | (Base & { from: From; kind: 'loc'; lat: number; lon: number; acc: number; exp: number; delivery?: Delivery })
   | (Base & {
       from: From
@@ -196,6 +199,8 @@ export type Conv = {
    * proposta io. `code`: codice di sicurezza da confrontare sui due telefoni.
    */
   secret?: { peer: string; mine: boolean; code?: string }
+  /** Chat con un'attività (bot dell'SDK): niente chiamate, verifica, posizione in tempo reale… */
+  biz?: { kind: BizKind; address?: string; hours?: string }
   status: ConvStatus
   profile: Profile
   messages: Msg[]
@@ -223,6 +228,8 @@ export type State = {
   net: Net
   cell: string | null
   peers: Record<string, Presence>
+  /** Attività in zona (bar, negozi, servizi) gestite da un bot. */
+  biz: Record<string, Biz>
   convs: Record<string, Conv>
   blocked: string[]
   remember: boolean // salva chiave e chat nel browser per riprenderle dopo la chiusura
@@ -618,6 +625,7 @@ class Session {
       net: EMPTY_NET,
       cell: null,
       peers: {},
+      biz: {},
       convs: {},
       blocked: [],
       remember: prefs.remember,
@@ -760,7 +768,7 @@ class Session {
   }
 
   /** Visibilità reciproca: entro la distanza minore tra la mia scelta e la sua. */
-  private inRange(p: Presence): boolean {
+  private inRange(p: { cell: string; radius: number }): boolean {
     if (!this.state.cell) return false
     return cellDistanceKm(this.state.cell, p.cell) <= Math.min(this.state.radius, p.radius)
   }
@@ -832,7 +840,7 @@ class Session {
     this.leftAt.clear()
     this.inboxOf.clear()
     this.set({
-      status: 'probing', error: null, geoError: null, peers: {}, cell: null, net: EMPTY_NET, savedChats: 0,
+      status: 'probing', error: null, geoError: null, peers: {}, biz: {}, cell: null, net: EMPTY_NET, savedChats: 0,
       nickSuffix: null, nickClash: null,
       convs: saved?.convs ?? {}, blocked: saved?.blocked ?? [],
     })
@@ -930,7 +938,7 @@ class Session {
     clearSession() // "Disattiva" cancella tutto: chiave, chat, file in sospeso
     this.teardown()
     this.set({
-      status: 'idle', error: null, peers: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET, savedChats: 0,
+      status: 'idle', error: null, peers: {}, biz: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET, savedChats: 0,
       nickSuffix: null, nickClash: null, reputation: {}, spots: [], spotAcc: null, roulette: null, beacons: {},
     })
   }
@@ -941,7 +949,7 @@ class Session {
     if (this.state.remember) this.saveNow()
     this.releaseLock = null
     this.teardown()
-    this.set({ status: 'error', error: tr().err.movedTab, errorKind: 'movedTab', peers: {}, cell: null, net: EMPTY_NET })
+    this.set({ status: 'error', error: tr().err.movedTab, errorKind: 'movedTab', peers: {}, biz: {}, cell: null, net: EMPTY_NET })
   }
 
   private teardown() {
@@ -1126,11 +1134,11 @@ class Session {
     this.presenceSub = this.pool.subscribe(
       this.state.net.listen,
       {
-        kinds: [KIND_PRESENCE],
+        kinds: [KIND_PRESENCE, KIND_BIZ],
         '#g': areaOf(this.state.cell, this.state.radius, listenPrecision(this.state.radius)),
         '#t': [APP_TAG],
       },
-      { onevent: safeEv('presence', (ev) => this.onPresence(ev)) },
+      { onevent: safeEv('presence', (ev) => (ev.kind === KIND_BIZ ? this.onBiz(ev) : this.onPresence(ev))) },
     )
     this.subscribeReports()
     this.subscribeZone()
@@ -1277,8 +1285,41 @@ class Session {
     if (!prev && Date.now() - this.lastPresenceAt > 3_000) this.publishPresence()
   }
 
+  private onBiz(ev: NostrEvent) {
+    if (this.isBlocked(ev.pubkey)) return
+    const b = parseBiz(ev, Math.floor(Date.now() / 1000))
+    if (!b) return
+    const prev = this.state.biz[b.pubkey]
+    if (prev && prev.at > b.at) return
+    if ('gone' in b || !this.inRange(b)) {
+      if (prev) {
+        const biz = { ...this.state.biz }
+        delete biz[b.pubkey]
+        this.set({ biz })
+      }
+      return
+    }
+    if (prev && prev.at === b.at) return // stesso annuncio da più relay
+    this.noteInbox(b.pubkey, b.inbox)
+    this.set({ biz: { ...this.state.biz, [b.pubkey]: b } })
+  }
+
+  /** Scrivi a un'attività: la chat parte subito (il bot accetta da solo). */
+  async contactBiz(pubkey: string) {
+    const b = this.state.biz[pubkey]
+    if (!b) return
+    if (!this.state.convs[pubkey]) {
+      await this.requestChat(pubkey, '', { profile: { nick: b.name, description: b.description, tags: b.tags }, ib: b.inbox })
+    }
+    if (this.state.convs[pubkey]) {
+      this.updateConv(pubkey, { biz: { kind: b.kind, ...(b.address ? { address: b.address } : {}), ...(b.hours ? { hours: b.hours } : {}) } })
+    }
+  }
+
   private prunePeers() {
     const now = Date.now()
+    const biz = Object.fromEntries(Object.entries(this.state.biz).filter(([, b]) => now - b.at < PEER_TTL_MS && this.inRange(b)))
+    if (Object.keys(biz).length !== Object.keys(this.state.biz).length) this.set({ biz })
     const peers = Object.fromEntries(
       // Annuncio scaduto, oppure fuori distanza dopo uno spostamento.
       Object.entries(this.peersNow()).filter(([, p]) => now - p.at < PEER_TTL_MS && this.inRange(p)),
@@ -1506,7 +1547,8 @@ class Session {
     this.seen.add(key)
 
     this.clearTyping(from, from)
-    if (p.t === 'msg') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'text', text: p.text })
+    if (p.t === 'msg') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'text', text: p.text, ...(conv.biz && p.qr ? { qr: p.qr } : {}) })
+    if (p.t === 'menu' && conv.biz) this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'menu', cat: p.cat })
     if (p.t === 'meet') this.pushMsg(from, { id: p.mid, at, from: 'them', ...meetFields(p), answers: { [from]: true } }) // chi propone c'è
     if (p.t === 'loc') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'loc', lat: p.lat, lon: p.lon, acc: p.acc, exp: p.exp })
     if (p.t === 'img') {
@@ -2043,7 +2085,9 @@ class Session {
     const peers = { ...this.peersNow() }
     delete peers[pubkey]
     this.peersBuf = null
-    this.set({ blocked: [...this.state.blocked, pubkey], peers })
+    const biz = { ...this.state.biz }
+    delete biz[pubkey]
+    this.set({ blocked: [...this.state.blocked, pubkey], peers, biz })
   }
 
   // ---------- Reazioni, "sta scrivendo", proposte d'incontro ----------
