@@ -21,9 +21,9 @@
   <body>
     <script>
       var AV_SIZE = (function () {
-        var allowed = { '728X90': 1, '320X50': 1, '300X250': 1 }
+        var allowed = { '728X90': 1, '300X250': 1 }
         var s = (new URLSearchParams(location.search).get('size') || '').toUpperCase()
-        return allowed[s] ? s : '320X50'
+        return allowed[s] ? s : '300X250'
       })()
     </script>
     <script>!function(d,l,e,s,c){e=d.createElement("script");e.src="//ad.altervista.org/js.ad/size="+AV_SIZE+"/?ref="+encodeURIComponent(l.hostname+l.pathname)+"&r="+Date.now();s=d.scripts;c=d.currentScript||s[s.length-1];c.parentNode.insertBefore(e,c)}(document,location)</script>

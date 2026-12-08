@@ -481,6 +481,8 @@ html.app-hidden .nosave img, html.app-hidden .nosave video { filter: blur(28px);
   padding: 1px 5px; color: var(--text-3); background: var(--glass-strong); border-bottom-left-radius: 6px; pointer-events: none;
 }
 .ad-top { border-bottom: 0.5px solid var(--hair); background: var(--bg); }
+.ad-card { padding: 10px 0; margin: 8px 0; }
+.ad-card .ad-slot { border-radius: 10px; }
 
 /* Iubenda (widget embed) aggiunge in fondo alla pagina un widget "privacy USA" e un piè di pagina legale:
    allungano la pagina e sul telefono spostano chat e barra a tab. I link equivalenti sono nell'app. */

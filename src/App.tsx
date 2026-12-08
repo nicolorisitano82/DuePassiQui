@@ -169,7 +169,7 @@ function AppInner() {
         </aside>
         <main className="main">
           {/* Su schermo largo il banner sta in cima alla colonna principale: c'è spazio per il 728×90. */}
-          <AdBanner className="ad-top" />
+          <AdBanner className="ad-top" onlyWide />
           {chat ? (
             <Guard area resetKey={chat} onBack={back}>
               <Chat key={chat} pubkey={chat} back={back} openChat={setChat} goTab={goTab} wide />
@@ -198,10 +198,7 @@ function AppInner() {
         <div className="app with-tabs">
           {header}
           {tabContent}
-          <BottomDock>
-            <AdBanner />
-            {tabBar}
-          </BottomDock>
+          <BottomDock>{tabBar}</BottomDock>
         </div>
       )}
       {toastLayer}

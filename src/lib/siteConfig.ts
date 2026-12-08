@@ -4,8 +4,9 @@
  * Se il file manca o non è valido, valgono i default (banner e Iubenda spenti).
  */
 
-export type AdSize = '728X90' | '320X50' | '300X250'
-const AD_SIZES: AdSize[] = ['728X90', '320X50', '300X250']
+// 320X50 non c'è più: Altervista per quel formato non serve annunci (resta vuoto).
+export type AdSize = '728X90' | '300X250'
+const AD_SIZES: AdSize[] = ['728X90', '300X250']
 
 export type SiteConfig = {
   banner: { enabled: boolean; desktopSize: AdSize; mobileSize: AdSize }
@@ -21,7 +22,7 @@ export type GifRating = 'g' | 'pg' | 'pg-13' | 'r'
 const RATINGS: GifRating[] = ['g', 'pg', 'pg-13', 'r']
 
 export const DEFAULT_CONFIG: SiteConfig = {
-  banner: { enabled: false, desktopSize: '728X90', mobileSize: '320X50' },
+  banner: { enabled: false, desktopSize: '728X90', mobileSize: '300X250' },
   iubenda: { enabled: false, widgetId: '', cookiePolicyId: 0 },
   gifs: { enabled: false, apiKey: '', rating: 'pg' },
   calls: { enabled: true, stunServers: [] },

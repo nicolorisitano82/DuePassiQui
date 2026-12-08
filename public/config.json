@@ -2,7 +2,7 @@
   "banner": {
     "enabled": true,
     "desktopSize": "728X90",
-    "mobileSize": "320X50"
+    "mobileSize": "300X250"
   },
   "iubenda": {
     "enabled": true,

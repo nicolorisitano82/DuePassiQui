@@ -44,8 +44,9 @@ const dims = (s: AdSize) => {
  * allow-same-origin: lo script pubblicitario non può leggere né modificare l'app.
  * Compare solo se `banner.enabled` è true in config.json e, con Iubenda attivo, dopo la
  * scelta sul consenso. Formato: desktopSize se c'è spazio, altrimenti mobileSize.
+ * `onlyWide`: solo il formato largo (la striscia in cima), niente se non ci sta.
  */
-export function AdBanner({ className = '' }: { className?: string }) {
+export function AdBanner({ className = '', onlyWide = false }: { className?: string; onlyWide?: boolean }) {
   const { config, consent } = useSite()
   const { t } = useI18n()
   const ref = useRef<HTMLDivElement>(null)
@@ -60,8 +61,8 @@ export function AdBanner({ className = '' }: { className?: string }) {
     return () => ro.disconnect()
   }, [])
 
-  const on = config.banner.enabled && consent
   const desktop = dims(config.banner.desktopSize)
+  const on = config.banner.enabled && consent && !(onlyWide && width > 0 && width < desktop.w)
   const size = width >= desktop.w ? config.banner.desktopSize : config.banner.mobileSize
   const { w, h } = dims(size)
 

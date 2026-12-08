@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { TrustBadges } from './Trust'
 import { RouletteCard, Spots } from './Fun'
 import { GrowthRows, Plans } from './Growth'
@@ -12,11 +12,14 @@ import { AVAILABILITY, type AvailabilityKind, type Presence } from '../lib/proto
 import { ReportSheet, ReportWarn } from './Report'
 import { Board, ZoneGroups } from './Zone'
 import { useI18n } from '../i18n'
-import { Badge, BizBadge, ConvBadge, GroupBadge, Tags, ago, convPreview, lastMessage, memberNick, useSession, useTick } from './common'
+import { Badge, BizBadge, ConvBadge, GroupBadge, Tags, ago, convPreview, lastMessage, memberNick, useSession, useTick, useWide } from './common'
+import { AdBanner } from './site'
 import { offerActive, offerUntil, type Biz } from '../lib/biz'
 import { setFollow, useFollowed } from '../lib/follow'
 
 const PAGE = 30
+/** Sul telefono il banner 300×250 compare come card dopo le prime persone in lista. */
+const AD_AFTER = 3
 
 type ListProps = { openChat: (pk: string) => void; selected: string | null }
 
@@ -31,6 +34,7 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
   const [homeOpen, setHomeOpen] = useState(false)
   // Con tante persone: prime 30, poi "Mostra altre" (una lista infinita non si scorre comunque).
   const [limit, setLimit] = useState(PAGE)
+  const wide = useWide()
   useTick(5000)
   const now = Date.now()
   const minVouches = useTrust().trust.minVouches
@@ -112,15 +116,21 @@ export function PeersTab({ openChat }: Pick<ListProps, 'openChat'>) {
         )}
         {hidden > 0 && <p className="muted small trust-hidden">{t.trust.hidden(hidden)}</p>}
         {peers.length === 0 ? (
+          <>
           <div className="empty">
             <div className="pulse" />
             <p>{Object.keys(st.peers).length > 0 ? L.allInChats : L.nobody(st.radius)}</p>
             <p className="muted small">{L.refresh}</p>
           </div>
+          {!wide && <AdBanner className="ad-card card" />}
+          </>
         ) : (
           <>
-            {peers.slice(0, limit).map((p) => (
-              <PeerCard key={p.pubkey} peer={p} onSent={() => openChat(p.pubkey)} />
+            {peers.slice(0, limit).map((p, i) => (
+              <Fragment key={p.pubkey}>
+                <PeerCard peer={p} onSent={() => openChat(p.pubkey)} />
+                {!wide && i === Math.min(AD_AFTER, peers.length) - 1 && <AdBanner className="ad-card card" />}
+              </Fragment>
             ))}
             {peers.length > limit && (
               <button className="pill-btn show-more" onClick={() => setLimit((l) => l + PAGE)}>
