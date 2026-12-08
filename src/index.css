@@ -1490,7 +1490,11 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 
 /* Modalità attività */
 .shop-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
-.shop-kinds .chip { display: inline-flex; align-items: center; gap: 6px; }
+.shop-kinds .chip {
+  flex: 0 0 auto; padding: 6px 12px 6px 6px; border-radius: 999px;
+  background: var(--surface-2); box-shadow: inset 0 0 0 0.5px var(--hair);
+}
+.shop-kinds .chip.on { background: var(--accent); color: #fff; box-shadow: none; }
 .shop-card h3 { margin: 0 0 4px; }
 .counter-head h2 { margin: 0; }
 .counter-head .row { display: flex; gap: 12px; align-items: center; }
