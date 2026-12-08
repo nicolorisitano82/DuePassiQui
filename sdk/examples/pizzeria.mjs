@@ -31,6 +31,9 @@ const bot = new Bot({
   // Il menu come PDF (si apre nel telefono del cliente); potrebbe essere anche un'immagine.
   menuFile: asset('menu.pdf'),
   quickReplies: ['Menu', 'Ordina da asporto', 'Orari', 'Dove siete'],
+  // Offerta lampo: in evidenza in "Attività in zona" e notificata a chi segue la pizzeria.
+  offer: { text: 'Margherita da asporto a 5 €', until: todayAt(15, 0) },
+  appUrl: process.env.BOT_APP_URL, // per le prove in locale: http://localhost:5173/
   // Saluto con immagine promozionale prima del testo.
   greeting: (chat) => ({
     image: asset('promo.jpg'),
@@ -91,9 +94,23 @@ bot.on('closed', (chat) => orders.delete(chat.pubkey))
 bot.on('error', (e) => console.error('errore:', e))
 
 await bot.start()
+// Il link (e il QR in qr.svg) apre la chat anche da lontano: da stampare per tavoli e vetrina.
+console.log(`QR per i tavoli: ${bot.link()}`)
+
+// Alle 18 parte l'happy hour: cambia l'offerta, chi segue la pizzeria ed è in zona riceve un avviso.
+const at18 = todayAt(18, 0) - Date.now()
+if (at18 > 0) setTimeout(() => bot.setOffer('Happy hour: birra + pizza 10 €', todayAt(20, 0)), at18)
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
     await bot.stop()
     process.exit(0)
   })
+}
+
+/** Oggi alle hh:mm; se è già passato, domani. */
+function todayAt(h, m) {
+  const d = new Date()
+  d.setHours(h, m, 0, 0)
+  if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1)
+  return d.getTime()
 }

@@ -1483,6 +1483,10 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 .biz-tag { font-weight: 600; color: var(--text); }
 .biz-meta { font-size: 13px; color: var(--text-2); margin: 2px 0 0; }
 .biz-hint { margin: -4px 0 10px; }
+.biz-offer { margin: 6px 0 2px; font-size: 14px; color: var(--text); }
+.biz-offer b { color: var(--accent); }
+.biz-offer.banner { margin: 0; padding: 8px 14px; background: var(--accent-soft); border-bottom: 1px solid var(--hair); }
+.card.biz .actions .ghost.on { color: var(--accent); }
 .quick-replies { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin: 4px 0 8px; }
 .quick-replies .chip {
   flex: 0 0 auto; padding: 7px 14px; border-radius: 999px; font-weight: 600; color: var(--accent);

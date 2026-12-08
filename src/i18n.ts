@@ -743,6 +743,11 @@ const it = {
     badge: 'Attività',
     write: 'Scrivi',
     hint: 'Bar, negozi e servizi qui vicino. Rispondono da soli: menu, orari, prenotazioni.',
+    follow: 'Segui',
+    following: 'Segui già',
+    unfollow: 'Non seguire più',
+    until: (u: { time: string; day?: string }) => (u.day ? `fino a ${u.day} alle ${u.time}` : `fino alle ${u.time}`),
+    offerNotify: (o: string) => `🔥 ${o} · è qui vicino`,
     kinds: {
       bar: 'Bar', food: 'Ristorante', shop: 'Negozio', beauty: 'Bellezza', health: 'Salute',
       sport: 'Sport', culture: 'Cultura', lodging: 'Alloggio', service: 'Servizi', other: 'Attività',
@@ -1709,6 +1714,11 @@ const en: Dict = {
     badge: 'Business',
     write: 'Message',
     hint: 'Bars, shops and services close by. They answer on their own: menu, hours, bookings.',
+    follow: 'Follow',
+    following: 'Following',
+    unfollow: 'Unfollow',
+    until: (u: { time: string; day?: string }) => (u.day ? `until ${u.day}, ${u.time}` : `until ${u.time}`),
+    offerNotify: (o: string) => `🔥 ${o} · close by`,
     kinds: {
       bar: 'Bar', food: 'Restaurant', shop: 'Shop', beauty: 'Beauty', health: 'Health',
       sport: 'Sport', culture: 'Culture', lodging: 'Lodging', service: 'Services', other: 'Business',

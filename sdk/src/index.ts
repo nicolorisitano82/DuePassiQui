@@ -36,18 +36,21 @@ import {
 import { areaOf, cellOf } from '../../src/lib/geoCells'
 import { decodePayload, encodePayload, IMAGE_MIME, isRadius, PDF_MIME, type ContentPayload, type Payload, type Radius } from '../../src/lib/protocol'
 import { loadFile, Uploader, type FileSource } from './media'
+import { qrSvg } from './qr'
 import { probeRelays, rankRelays } from '../../src/lib/relays'
 import { ticketBits, TICKET_BITS, validTicket } from '../../src/lib/ticket'
 import {
   BIZ_KINDS,
   bizContent,
   bizLeaveContent,
+  bizLinkHash,
   bizTags,
   cleanCatalog,
   cleanQuick,
   isBizKind,
   type BizInfo,
   type BizKind,
+  type BizOffer,
   type Catalog,
   type CatalogItem,
   type CatalogSection,
@@ -88,6 +91,13 @@ export type BotOptions = {
    * solo da quelli. Per le prove: un server locale (in sviluppo l'app usa `duepassiqui.devBlossom`).
    */
   blossom?: string[]
+  /**
+   * Offerta lampo mostrata in "Attività in zona" (es. happy hour) e notificata a chi ti segue.
+   * Testo max 80 caratteri, scadenza al massimo tra 7 giorni. Cambiala con `bot.setOffer()`.
+   */
+  offer?: { text: string; until: Date | number }
+  /** Indirizzo dell'app per il link e il QR (predefinito: il sito ufficiale). */
+  appUrl?: string
   /** Log diagnostico (predefinito: console). `false` per silenziare. */
   log?: ((msg: string) => void) | false
 }
@@ -230,6 +240,7 @@ export class Bot extends EventEmitter {
   private routes: { test: (text: string) => boolean; fn: Handler }[] = []
   private chats = new Map<string, Chat>()
   private log: (msg: string) => void
+  private offer?: BizOffer
   readonly uploader: Uploader
 
   constructor(opts: BotOptions) {
@@ -254,6 +265,36 @@ export class Bot extends EventEmitter {
     this.inboxPool = opts.relays?.length ? opts.relays : INBOX_POOL
     this.uploader = new Uploader(opts.blossom?.length ? opts.blossom : BLOSSOM_SERVERS, () => this.sk)
     this.log = opts.log === false ? () => {} : (opts.log ?? ((m) => console.log(`[bot] ${m}`)))
+    if (opts.offer) this.offer = checkOffer(opts.offer.text, opts.offer.until)
+  }
+
+  /**
+   * Offerta lampo: compare subito in "Attività in zona" (con la scadenza) e chi ti segue riceve
+   * un avviso quando è in zona. Una sola alla volta; `clearOffer()` per toglierla prima.
+   */
+  setOffer(text: string, until: Date | number): void {
+    this.offer = checkOffer(text, until)
+    void this.announce().catch((e) => this.emit('error', e))
+  }
+
+  clearOffer(): void {
+    this.offer = undefined
+    void this.announce().catch((e) => this.emit('error', e))
+  }
+
+  /**
+   * Link che apre la chat con il bot, anche da lontano: da mettere in un QR sul tavolo, in
+   * vetrina, sullo scontrino o sui social. Resta lo stesso finché non cambi la chiave in `dataDir`.
+   */
+  link(): string {
+    if (!this.pubkey) throw new Error('link(): prima chiama start()')
+    const base = (this.opts.appUrl ?? APP_URL).replace(/#.*$/, '')
+    return base + bizLinkHash(this.pubkey, this.business.kind, this.business.name)
+  }
+
+  /** QR del link in SVG (stampabile a ogni dimensione). Salvato anche in `dataDir/qr.svg` all'avvio. */
+  qrSvg(): string {
+    return qrSvg(this.link())
   }
 
   /**
@@ -301,6 +342,8 @@ export class Bot extends EventEmitter {
     await this.announce()
     this.timer = setInterval(() => void this.announce().catch((e) => this.emit('error', e)), PRESENCE_INTERVAL_MS)
     this.log(`online come "${this.business.name}" (${this.pubkey.slice(0, 8)}…) nella cella ${this.cell}`)
+    await writeFile(join(this.opts.dataDir, 'qr.svg'), this.qrSvg()).catch(() => {})
+    this.log(`link per i clienti: ${this.link()} (QR in ${join(this.opts.dataDir, 'qr.svg')})`)
     this.emit('ready')
   }
 
@@ -422,7 +465,7 @@ export class Bot extends EventEmitter {
       kind: KIND_BIZ,
       created_at: now,
       tags: bizTags(this.cell, now, Math.ceil(PEER_TTL_MS / 1000)),
-      content: leave ? bizLeaveContent() : bizContent(this.business, this.radius, ib, this.ticket),
+      content: leave ? bizLeaveContent() : bizContent(this.business, this.radius, ib, this.ticket, this.offer),
       pubkey: this.pubkey,
     }
     const ev = finalizeEvent(minePow(tmpl, BIZ_POW), this.sk)
@@ -587,4 +630,17 @@ function mineTicketSync(pk: string): string {
     const nonce = n.toString(36)
     if (ticketBits(pk, nonce) >= TICKET_BITS) return nonce
   }
+}
+
+const APP_URL = 'https://duepassiqui.altervista.org/'
+const MAX_OFFER_MS = 7 * 86400_000
+
+function checkOffer(text: string, until: Date | number): BizOffer {
+  const t = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : ''
+  if (!t) throw new Error('offer.text: obbligatorio')
+  if (t.length > 80) throw new Error('offer.text: max 80 caratteri')
+  const u = until instanceof Date ? until.getTime() : until
+  if (!Number.isFinite(u) || u <= Date.now()) throw new Error('offer.until: deve essere nel futuro')
+  if (u - Date.now() > MAX_OFFER_MS) throw new Error('offer.until: al massimo tra 7 giorni')
+  return { text: t, until: u }
 }

@@ -90,7 +90,8 @@ import { lightwave } from './lightwave'
 import { addStar } from './stars'
 import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from './store'
 import { tr } from '../i18n'
-import { parseBiz, type Biz, type BizKind, type Catalog } from './biz'
+import { parseBiz, parseBizLink, type Biz, type BizKind, type Catalog } from './biz'
+import { setFollow } from './follow'
 import { blockedForever, longIdentity, longKey, rememberBlock, rememberMet, saveTicket, trust } from './identity'
 import { mineTicket, validTicket } from './ticket'
 import { acceptOffer, finishOffer, makeOffer, open as openSealed, seal, wipe, type Keys, type Offer, type OfferPriv, type Sealed } from './secret'
@@ -1304,6 +1305,11 @@ class Session {
     }
     if (prev && prev.at === b.at) return // stesso annuncio da più relay
     this.noteInbox(b.pubkey, b.inbox)
+    // Chat già aperta (anche da un QR): indirizzo e orari aggiornati.
+    const conv = this.state.convs[b.pubkey]
+    if (conv?.biz && (conv.biz.address !== b.address || conv.biz.hours !== b.hours || conv.biz.kind !== b.kind)) {
+      this.updateConv(b.pubkey, { biz: this.bizInfo(b) })
+    }
     this.set({ biz: { ...this.state.biz, [b.pubkey]: b } })
   }
 
@@ -1311,12 +1317,17 @@ class Session {
   async contactBiz(pubkey: string) {
     const b = this.state.biz[pubkey]
     if (!b) return
-    if (!this.state.convs[pubkey]) {
-      await this.requestChat(pubkey, '', { profile: { nick: b.name, description: b.description, tags: b.tags }, ib: b.inbox })
-    }
-    if (this.state.convs[pubkey]) {
-      this.updateConv(pubkey, { biz: { kind: b.kind, ...(b.address ? { address: b.address } : {}), ...(b.hours ? { hours: b.hours } : {}) } })
-    }
+    // La chat nasce subito (prima dell'invio): l'etichetta di attività va messa prima che
+    // arrivino saluto e risposte rapide, che senza non si mostrano.
+    const sent = this.state.convs[pubkey]
+      ? null
+      : this.requestChat(pubkey, '', { profile: { nick: b.name, description: b.description, tags: b.tags }, ib: b.inbox })
+    if (this.state.convs[pubkey]) this.updateConv(pubkey, { biz: this.bizInfo(b) })
+    await sent
+  }
+
+  private bizInfo(b: Biz): NonNullable<Conv['biz']> {
+    return { kind: b.kind, ...(b.address ? { address: b.address } : {}), ...(b.hours ? { hours: b.hours } : {}) }
   }
 
   private prunePeers() {
@@ -2094,6 +2105,7 @@ class Session {
     this.peersBuf = null
     const biz = { ...this.state.biz }
     delete biz[pubkey]
+    setFollow(pubkey, null)
     this.set({ blocked: [...this.state.blocked, pubkey], peers, biz })
   }
 
@@ -2426,7 +2438,11 @@ class Session {
   }
 
   /** Link aperto (invito o evento): si usa appena la sessione è pronta. */
-  private pendingLink: { kind: 'invite'; pk: string; code: string; nick: string } | { kind: 'event'; gid: string; admin: string; name: string } | null = null
+  private pendingLink:
+    | { kind: 'invite'; pk: string; code: string; nick: string }
+    | { kind: 'event'; gid: string; admin: string; name: string }
+    | { kind: 'biz'; pk: string; bk: BizKind; name: string }
+    | null = null
 
   openLink(hash: string): boolean {
     const inv = /^#invite=([0-9a-f]{64})\.([0-9a-f]{16})\.?(.*)$/.exec(hash)
@@ -2440,7 +2456,11 @@ class Session {
     }
     if (inv) this.pendingLink = { kind: 'invite', pk: inv[1], code: inv[2], nick: cleanNick(dec(inv[3])) || '—' }
     else if (ev) this.pendingLink = { kind: 'event', gid: ev[1], admin: ev[2], name: cleanGroupName(dec(ev[3])) || '—' }
-    else return false
+    else {
+      const b = parseBizLink(hash)
+      if (!b) return false
+      this.pendingLink = { kind: 'biz', pk: b.pubkey, bk: b.kind, name: b.name }
+    }
     this.flushLink()
     return true
   }
@@ -2449,6 +2469,20 @@ class Session {
     const l = this.pendingLink
     if (!l || !this.pk || !this.state.net.inbox.length) return
     this.pendingLink = null
+    if (l.kind === 'biz') {
+      // QR dell'attività (tavolo, vetrina…): chat con il bot, che accetta da solo, anche da lontano.
+      if (l.pk === this.pk || this.isBlocked(l.pk)) return
+      if (!this.state.convs[l.pk]) {
+        const b = this.state.biz[l.pk]
+        if (b) void this.contactBiz(l.pk)
+        else {
+          void this.requestChat(l.pk, '', { profile: { nick: l.name, description: '', tags: [] } })
+          if (this.state.convs[l.pk]) this.updateConv(l.pk, { biz: { kind: l.bk } })
+        }
+      }
+      if (this.state.convs[l.pk]) this.set({ openRequest: l.pk })
+      return
+    }
     if (l.kind === 'invite') {
       if (l.pk === this.pk) return
       void this.requestChat(l.pk, '', { profile: { nick: l.nick, description: '', tags: [] }, inv: l.code })

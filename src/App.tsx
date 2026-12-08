@@ -53,14 +53,17 @@ export default function App() {
     return () => window.removeEventListener(OPEN_EVENT, onOpen)
   }, [])
   useEffect(() => {
-    if (!pendingOpen || !st.convs[pendingOpen]) return
+    if (!pendingOpen) return
+    // Notifica di un'offerta di un'attività con cui non ho ancora una chat: la apro.
+    if (!st.convs[pendingOpen] && st.biz[pendingOpen]) void session.contactBiz(pendingOpen)
+    if (!st.convs[pendingOpen]) return
     const c = st.convs[pendingOpen]
     if (c.status === 'incoming') setTab('chats')
     else setChat(pendingOpen)
     setPendingOpen(null)
-  }, [pendingOpen, st.convs])
+  }, [pendingOpen, st.convs, st.biz])
 
-  // Link d'invito o d'evento (#invite=… / #event=…): si usa appena la sessione è pronta.
+  // Link d'invito, d'evento o di un'attività (#invite=… / #event=… / #biz=…): si usa appena la sessione è pronta.
   useEffect(() => {
     if (session.openLink(location.hash)) history.replaceState(null, '', location.pathname + location.search)
   }, [])

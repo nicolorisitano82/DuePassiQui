@@ -99,6 +99,26 @@ bot.hears('menu', (chat) => chat.sendMenu()) // la scheda (se c'è `catalog`) e 
 bot.hears('volantino', (chat) => chat.sendImage('./volantino.png'))
 ```
 
+### QR per tavoli e vetrina, offerte lampo
+
+```js
+const bot = new Bot({
+  // ...
+  offer: { text: 'Happy hour: spritz 5 €', until: new Date('2026-12-08T20:00') },
+})
+await bot.start()
+console.log(bot.link()) // https://duepassiqui.altervista.org/#biz=…  (QR anche in dataDir/qr.svg)
+
+bot.setOffer('Pizza del giorno 7 €', Date.now() + 3 * 3600_000) // cambia subito, fino a 7 giorni
+bot.clearOffer()
+```
+
+- **QR:** chi lo inquadra apre la chat con il bot, anche se non è in zona. Il link resta lo
+  stesso finché tieni `key.json`: stampalo per tavoli, vetrina, scontrini, social.
+- **Offerta lampo:** compare in evidenza (🔥 e scadenza) in "Attività in zona", nella chat con il
+  bot e in cima all'elenco. Chi ti **segue** (☆ Segui nell'app, salvato solo sul suo telefono)
+  riceve un avviso quando è in zona e c'è un'offerta nuova: una volta per offerta.
+
 ## API
 
 ### `new Bot(options)`
@@ -115,6 +135,8 @@ bot.hears('volantino', (chat) => chat.sendImage('./volantino.png'))
 | `quickReplies` | Risposte rapide predefinite: fino a 6, di 40 caratteri al massimo l'una. |
 | `relays` | Solo per le prove: un elenco di relay al posto di quelli pubblici. |
 | `blossom` | Server Blossom per immagini e PDF. Se manca usa gli stessi dell'app, che scarica solo da quelli. Per le prove: un server locale. |
+| `offer` | Offerta lampo `{ text, until }`: fino a 80 caratteri, scadenza (Date o ms) al massimo tra 7 giorni. |
+| `appUrl` | Indirizzo dell'app per link e QR. Predefinito: `https://duepassiqui.altervista.org/`. |
 | `log` | Funzione di log, oppure `false` per silenziarlo. |
 
 ### Bot
@@ -125,6 +147,9 @@ bot.hears('volantino', (chat) => chat.sendImage('./volantino.png'))
 - `stop()`: annuncia l'uscita, così l'attività sparisce subito dagli elenchi, poi salva lo stato.
 - `hears(match, handler)`: risposta automatica. `match` può essere una parola, un elenco di parole
   (senza distinzione di maiuscole e accenti) o una RegExp. Vince il primo che corrisponde.
+- `link()`, `qrSvg()`: link e QR (SVG) che aprono la chat con il bot. Dopo `start()`; il QR viene
+  salvato anche in `dataDir/qr.svg`.
+- `setOffer(text, until)`, `clearOffer()`: cambia o togli l'offerta lampo, subito.
 - `chat(pubkey)`: la chat aperta con un cliente, per scrivergli più tardi.
 - `openChats`: le chat aperte.
 - Eventi:
@@ -194,7 +219,7 @@ npm run dev-blossom
 Avvia un bot di esempio su quei server:
 
 ```bash
-BOT_RELAY=ws://localhost:7777 BOT_BLOSSOM=http://localhost:3300 npm run example:pizzeria
+BOT_RELAY=ws://localhost:7777 BOT_BLOSSOM=http://localhost:3300 BOT_APP_URL=http://localhost:5173/ npm run example:pizzeria
 ```
 
 Avvia l'app in sviluppo con `npm run dev` dalla radice del repository. Nella console del browser

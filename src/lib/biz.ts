@@ -30,7 +30,13 @@ export type Biz = {
   radius: Radius
   inbox: string[]
   at: number
+  /** Offerta a tempo (es. "Happy hour -30% fino alle 20"), se attiva. */
+  offer?: BizOffer
 }
+
+/** Offerta lampo: testo corto e scadenza (ms). Al massimo una settimana avanti. */
+export type BizOffer = { text: string; until: number }
+const MAX_OFFER_S = 7 * 86400
 
 const short = (x: unknown) =>
   typeof x === 'string'
@@ -39,13 +45,28 @@ const short = (x: unknown) =>
 
 export type BizInfo = { name: string; description: string; kind: BizKind; address?: string; hours?: string; tags?: string[] }
 
-/** Contenuto dell'annuncio (lo pubblica il bot). `tk`: biglietto d'ingresso della chiave. */
-export function bizContent(b: BizInfo, radius: Radius, inbox: string[], tk: string): string {
+/**
+ * Contenuto dell'annuncio (lo pubblica il bot). `tk`: biglietto d'ingresso della chiave.
+ * `offer`: offerta lampo ancora valida (`o`: testo, `u`: scadenza in secondi).
+ */
+export function bizContent(b: BizInfo, radius: Radius, inbox: string[], tk: string, offer?: BizOffer): string {
   return JSON.stringify({
     app: APP_TAG, n: b.name, d: b.description, k: b.kind, t: b.tags ?? [], r: radius, ib: inbox, tk,
     ...(b.address ? { a: b.address } : {}), ...(b.hours ? { h: b.hours } : {}),
+    ...(offer && offer.until > Date.now() ? { o: offer.text, u: Math.floor(offer.until / 1000) } : {}),
   })
 }
+
+/** Offerta ricevuta: valida solo se ancora attiva e non oltre una settimana. */
+function parseOffer(text: unknown, until: unknown, nowSec: number): BizOffer | undefined {
+  const t = short(text)
+  if (!t || typeof until !== 'number' || !Number.isFinite(until)) return undefined
+  if (until <= nowSec || until - nowSec > MAX_OFFER_S) return undefined
+  return { text: t, until: Math.floor(until) * 1000 }
+}
+
+/** Ancora attiva adesso? (l'annuncio può essere di qualche minuto fa) */
+export const offerActive = (b: { offer?: BizOffer }, now = Date.now()): b is { offer: BizOffer } => !!b.offer && b.offer.until > now
 
 /** Uscita: l'attività chiude (il bot si ferma) e sparisce subito dagli elenchi. */
 export function bizLeaveContent(): string {
@@ -72,6 +93,7 @@ export function parseBiz(ev: NostrEvent, nowSec: number): Biz | { pubkey: string
     const name = cleanNick(c.n)
     const description = c.d.trim().slice(0, MAX_DESCRIPTION)
     if (!isValidNick(name) || !description) return null
+    const offer = parseOffer(c.o, c.u, nowSec)
     const tags = Array.isArray(c.t) ? c.t.filter((x: unknown): x is string => typeof x === 'string').map((x: string) => x.trim().slice(0, 24)).filter(Boolean).slice(0, 5) : []
     return {
       pubkey: ev.pubkey, name, description, kind: c.k, tags, cell,
@@ -80,6 +102,7 @@ export function parseBiz(ev: NostrEvent, nowSec: number): Biz | { pubkey: string
       at: ev.created_at * 1000,
       ...(short(c.a) ? { address: short(c.a) } : {}),
       ...(short(c.h) ? { hours: short(c.h) } : {}),
+      ...(offer ? { offer } : {}),
     }
   } catch {
     return null
@@ -126,4 +149,32 @@ export function cleanQuick(x: unknown): string[] | undefined {
   if (!Array.isArray(x)) return undefined
   const out = [...new Set(x.map((q) => str(q, 40)).filter(Boolean))].slice(0, 6)
   return out.length ? out : undefined
+}
+
+/** Scadenza di un'offerta: l'ora, e il giorno se non è oggi. */
+export function offerUntil(until: number): { time: string; day?: string } {
+  const d = new Date(until)
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return d.toDateString() === new Date().toDateString() ? { time } : { time, day: d.toLocaleDateString([], { weekday: 'short', day: 'numeric' }) }
+}
+
+// ---------- Link e QR dell'attività ----------
+//
+//   #biz=<chiave>.<categoria>.<nome>   apre la chat con il bot, anche fuori distanza (QR al tavolo,
+//                                      in vetrina, sullo scontrino…)
+
+export function bizLinkHash(pubkey: string, kind: BizKind, name: string): string {
+  return `#biz=${pubkey}.${kind}.${encodeURIComponent(name)}`
+}
+
+export function parseBizLink(hash: string): { pubkey: string; kind: BizKind; name: string } | null {
+  const m = /^#biz=([0-9a-f]{64})\.([a-z]+)\.?(.*)$/.exec(hash)
+  if (!m || !isBizKind(m[2])) return null
+  let name = ''
+  try {
+    name = cleanNick(decodeURIComponent(m[3]))
+  } catch {
+    /* nome illeggibile */
+  }
+  return { pubkey: m[1], kind: m[2], name: name || '—' }
 }

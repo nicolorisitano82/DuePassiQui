@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import { session, safeAlarmTitle, type Conv, type Msg } from './session'
 import { tr } from '../i18n'
+import { offerActive } from './biz'
+import { getFollowed, markOfferSeen } from './follow'
 
 /**
  * Notifiche LOCALI, senza alcun server: le mostra l'app stessa quando arriva qualcosa mentre è
@@ -182,6 +184,15 @@ export function startNotifications() {
       }
     }
     prev = Object.fromEntries(Object.values(convs).map((c) => [c.pubkey, { unread: c.unread, status: c.status }]))
+  })
+
+  // Attività seguite: offerta lampo nuova mentre sono in zona (una volta per offerta).
+  session.subscribe(() => {
+    const followed = getFollowed()
+    for (const b of Object.values(session.getState().biz)) {
+      if (!followed[b.pubkey] || !offerActive(b) || !markOfferSeen(b.pubkey, b.offer)) continue
+      void show(b.name, tr().biz.offerNotify(b.offer.text), b.pubkey, `biz-${b.pubkey}`)
+    }
   })
 
   // Appuntamento sicuro: allarme al contatto fidato (anche ad app in background) e promemoria a chi esce.

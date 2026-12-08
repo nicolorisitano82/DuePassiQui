@@ -13,6 +13,8 @@ import { ReportSheet, ReportWarn } from './Report'
 import { Board, ZoneGroups } from './Zone'
 import { useI18n } from '../i18n'
 import { Badge, BizBadge, ConvBadge, GroupBadge, Tags, ago, convPreview, lastMessage, memberNick, useSession, useTick } from './common'
+import { offerActive, offerUntil, type Biz } from '../lib/biz'
+import { setFollow, useFollowed } from '../lib/follow'
 
 const PAGE = 30
 
@@ -460,7 +462,11 @@ function BizList({ openChat }: { openChat: (pk: string) => void }) {
   const st = useSession()
   const { t } = useI18n()
   const B = t.biz
-  const list = Object.values(st.biz).sort((a, b) => a.name.localeCompare(b.name))
+  const followed = useFollowed()
+  useTick(30000)
+  // Prima le attività che segui, poi quelle con un'offerta in corso, poi in ordine di nome.
+  const rank = (b: Biz) => (followed[b.pubkey] ? 0 : 2) + (offerActive(b) ? 0 : 1)
+  const list = Object.values(st.biz).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
   if (!list.length) return null
   return (
     <section>
@@ -479,6 +485,11 @@ function BizList({ openChat }: { openChat: (pk: string) => void }) {
                 {b.address ? ` · ${b.address}` : ''}
                 {b.hours ? ` · ${b.hours}` : ''}
               </p>
+              {offerActive(b) && (
+                <p className="biz-offer">
+                  🔥 <b>{b.offer.text}</b> <span className="muted">· {B.until(offerUntil(b.offer.until))}</span>
+                </p>
+              )}
               <p className="desc">{b.description}</p>
               <Tags tags={b.tags} />
             </div>
@@ -486,6 +497,13 @@ function BizList({ openChat }: { openChat: (pk: string) => void }) {
           <div className="actions">
             <button className="ghost small" onClick={() => session.block(b.pubkey)}>
               {t.peers.hide}
+            </button>
+            <button
+              className={`ghost small ${followed[b.pubkey] ? 'on' : ''}`}
+              aria-pressed={!!followed[b.pubkey]}
+              onClick={() => setFollow(b.pubkey, followed[b.pubkey] ? null : { n: b.name, k: b.kind, ...(offerActive(b) ? { offer: b.offer } : {}) })}
+            >
+              {followed[b.pubkey] ? `★ ${B.following}` : `☆ ${B.follow}`}
             </button>
             <button
               className="primary"

@@ -29,7 +29,7 @@ const ICONS: ReactNode[] = [
 
 export function Tour() {
   const T = useI18n().t.tour
-  const [open, setOpen] = useState(() => !seen() && !location.hash.startsWith('#invite=') && !location.hash.startsWith('#event='))
+  const [open, setOpen] = useState(() => !seen() && !location.hash.startsWith('#invite=') && !location.hash.startsWith('#event=') && !location.hash.startsWith('#biz='))
   const [i, setI] = useState(0)
   const touch = useRef<number | null>(null)
   const nextRef = useRef<HTMLButtonElement>(null)

@@ -21,6 +21,8 @@ import {
 } from './icons'
 import { Badge, ConvBadge, Tags, convPreview, lastMessage, memberNick, pendingElsewhere, useSession, useTick } from './common'
 import { MAX_GROUP_MEMBERS } from '../lib/config'
+import { setFollow, useFollowed } from '../lib/follow'
+import { offerActive, offerUntil } from '../lib/biz'
 
 type MediaMsg = Extract<Msg, { kind: 'media' }>
 
@@ -60,6 +62,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const endRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   useTick(15000)
+  const followed = useFollowed()
 
   useEffect(() => {
     if (conv?.unread) session.markRead(pubkey)
@@ -75,6 +78,8 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const group = conv.group
   const secret = conv.secret
   const biz = conv.biz
+  const live = st.biz[pubkey]
+  const offer = live && offerActive(live) ? live.offer : undefined
   const S = t.secret
   /** La persona dietro la conversazione (nelle chat segrete non è la chiave della conversazione). */
   const person = secret?.peer ?? pubkey
@@ -253,6 +258,13 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               </>
             ) : biz ? (
               <>
+                <button
+                  onClick={() =>
+                    setFollow(pubkey, followed[pubkey] ? null : { n: conv.profile.nick, k: biz.kind, ...(offer ? { offer } : {}) })
+                  }
+                >
+                  {followed[pubkey] ? t.biz.unfollow : t.biz.follow}
+                </button>
                 <button onClick={() => session.closeChat(pubkey)}>{L.close}</button>
                 <button className="danger" onClick={() => session.block(pubkey)}>
                   {L.block}
@@ -299,6 +311,11 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       {!wide && <Switcher current={pubkey} openChat={openChat} goTab={goTab} />}
       {!group && <ReportWarn pubkey={person} />}
       {!group && !secret && !biz && <SecretBar pubkey={pubkey} openChat={openChat} />}
+      {biz && offer && (
+        <div className="biz-offer banner">
+          🔥 <b>{offer.text}</b> <span className="muted">· {t.biz.until(offerUntil(offer.until))}</span>
+        </div>
+      )}
       {!group && !secret && !biz && active && <NearBar pubkey={pubkey} />}
       {!group && !secret && !biz && active && <RouletteBar pubkey={pubkey} />}
       {!group && !secret && !biz && <SafeGuardBanner pubkey={pubkey} />}
