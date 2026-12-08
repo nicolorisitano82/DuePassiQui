@@ -39,6 +39,8 @@ export type Presence = Profile & {
   rep?: boolean
   /** Ha premuto "Sorprendimi": cerca qualcuno per la roulette. */
   rl?: boolean
+  /** Appena tornato (app riaperta): chi è in zona si riannuncia subito, così la lista si riempie. */
+  wake?: boolean
 }
 
 /**
@@ -60,11 +62,11 @@ export type Radius = (typeof RADIUS_OPTIONS)[number]
 export const isRadius = (x: unknown): x is Radius => (RADIUS_OPTIONS as readonly unknown[]).includes(x)
 
 /** `r`: distanza scelta (km). Serve a chi riceve per applicare la visibilità reciproca. */
-export function presenceContent(p: Profile, radius: Radius, inbox: string[], av?: Availability | null, vc = 0, tk?: string, rep = false, rl = false): string {
+export function presenceContent(p: Profile, radius: Radius, inbox: string[], av?: Availability | null, vc = 0, tk?: string, rep = false, rl = false, wake = false): string {
   const a = av && av.until > Date.now() ? { av: { k: av.k, u: Math.floor(av.until / 1000) } } : {}
   // vc: persone che mi hanno incontrato di persona in questa sessione (dichiarato da me, non verificabile).
   const v = vc > 0 ? { vc: Math.min(vc, 99) } : {}
-  const id = { ...(tk ? { tk } : {}), ...(rep ? { rep: 1 } : {}), ...(rl ? { rl: 1 } : {}) }
+  const id = { ...(tk ? { tk } : {}), ...(rep ? { rep: 1 } : {}), ...(rl ? { rl: 1 } : {}), ...(wake ? { w: 1 } : {}) }
   return JSON.stringify({ app: APP_TAG, n: p.nick, d: p.description, t: p.tags, r: radius, ib: inbox, ...a, ...v, ...id })
 }
 
@@ -129,7 +131,8 @@ export function parsePresence(ev: NostrEvent, nowSec: number): Presence | Leave 
     const ticket = validTicket(ev.pubkey, c.tk) ? { ticket: true } : {}
     const rep = c.rep === 1 ? { rep: true } : {}
     const rlFlag = c.rl === 1 ? { rl: true } : {}
-    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000, radius, inbox, ...(av ? { av } : {}), ...vc, ...ticket, ...rep, ...rlFlag }
+    const wake = c.w === 1 ? { wake: true } : {}
+    return { ...prof, pubkey: ev.pubkey, cell, at: ev.created_at * 1000, radius, inbox, ...(av ? { av } : {}), ...vc, ...ticket, ...rep, ...rlFlag, ...wake }
   } catch {
     return null
   }
@@ -181,7 +184,7 @@ export type Payload =
   | { t: 'acc' } // accettata
   | { t: 'dec' } // rifiutata
   | { t: 'bye' } // chat chiusa
-  | { t: 'msg'; mid: string; text: string; qr?: string[] } // qr: risposte rapide (solo dalle attività)
+  | { t: 'msg'; mid: string; text: string; qr?: string[]; rp?: Reply } // qr: risposte rapide (solo dalle attività); rp: messaggio citato
   | { t: 'menu'; mid: string; cat: Catalog } // listino di un'attività (menu, catalogo, servizi)
   | { t: 'loc'; mid: string; lat: number; lon: number; acc: number; exp: number } // posizione precisa, a tempo
   | { t: 'img'; mid: string; data: string; ttl?: ViewTimer } // foto piccola inline (ripiego), data URL JPEG
@@ -201,6 +204,9 @@ export type Payload =
   | { t: 'meet'; mid: string; place: string; at: number; lat?: number; lon?: number } // "Ci vediamo qui": proposta d'incontro
   | { t: 'meet-r'; mid: string; ok: boolean } // risposta alla proposta
   | { t: 'rx'; mid: string; e: Reaction | '' } // reazione a un messaggio ('' = tolta)
+  | { t: 'dis'; s: number } // messaggi a tempo: nuova durata in secondi (0 = spenti)
+  | { t: 'del'; mid: string } // cancella un mio messaggio per tutti
+  | { t: 'edit'; mid: string; text: string } // modifica un mio messaggio di testo
   | { t: 'typ'; at: number } // sta scrivendo (at: quando, per scartare le buste ripetute dai relay)
   | { t: 'near'; on: boolean; exp: number } // avvicinamento: chiesto/accettato (on) o fermato; scade a exp (ms)
   | { t: 'near-u'; lat: number; lon: number; acc: number; at: number } // posizione durante l'avvicinamento
@@ -250,6 +256,9 @@ export type GroupPayload =
   | { t: 'g-ack'; gid: string; mid: string } // contenuto ricevuto (→ autore)
   | { t: 'g-got'; gid: string; mid: string } // file scaricato (→ autore)
   | { t: 'g-rx'; gid: string; mid: string; e: Reaction | '' } // reazione (→ tutti, senza conferma)
+  | { t: 'g-dis'; gid: string; s: number } // messaggi a tempo del gruppo (solo chi gestisce il gruppo)
+  | { t: 'g-del'; gid: string; mid: string } // cancella un mio messaggio per tutti
+  | { t: 'g-edit'; gid: string; mid: string; text: string } // modifica un mio messaggio di testo
   | { t: 'g-typ'; gid: string; at: number } // sta scrivendo (→ tutti)
   | { t: 'g-meet-r'; gid: string; mid: string; ok: boolean } // risposta a una proposta d'incontro (→ tutti)
   // Chiamate di gruppo (solo audio): ogni coppia si collega direttamente (maglia completa).
@@ -267,6 +276,22 @@ export type GroupPayload =
   | { t: 'gd-ans'; gid: string; sid: string; sdp: string } // ascoltatore → DJ
   // Onda di luce: colori sincronizzati sugli schermi di tutto il gruppo, dall'istante `at`.
   | { t: 'g-lw'; gid: string; at: number; dur: number; mode: LightMode; pal: number; seed: string }
+
+/** Messaggio citato in una risposta: id (può mancare a chi riceve) e un estratto del testo. */
+export type Reply = { m: string; t: string }
+export const MAX_QUOTE = 120
+/** Durate dei messaggi a tempo, in secondi (0 = spenti). */
+export const DISAPPEAR_OPTIONS = [0, 300, 3600, 28800, 86400, 604800] as const
+export const isDisappear = (x: unknown): x is number => (DISAPPEAR_OPTIONS as readonly unknown[]).includes(x)
+/** Modifica e cancellazione per tutti: solo entro questo tempo dall'invio (come Signal). */
+export const EDIT_WINDOW_MS = 24 * 3600_000
+
+function cleanReply(x: unknown): Reply | undefined {
+  const r = x as { m?: unknown; t?: unknown } | null
+  if (!r || !isMid(r.m) || typeof r.t !== 'string') return undefined
+  const t = r.t.replace(/[\p{C}\u200B-\u200F\u2028-\u202F\u2060-\u206F]/gu, ' ').trim().slice(0, MAX_QUOTE)
+  return { m: r.m, t }
+}
 
 export type LightMode = 'pulse' | 'wave' | 'sparkle'
 const LIGHT_MODES: LightMode[] = ['pulse', 'wave', 'sparkle']
@@ -369,7 +394,7 @@ export function decodePayload(content: string): Payload | null {
       return isMid(c.mid) ? { t: c.t, mid: c.mid } : null
     case 'msg':
       if (!isMid(c.mid) || typeof c.text !== 'string' || !c.text.trim()) return null
-      return { t: 'msg', mid: c.mid, text: c.text.slice(0, MAX_MESSAGE), ...(cleanQuick(c.qr) ? { qr: cleanQuick(c.qr) } : {}) }
+      return { t: 'msg', mid: c.mid, text: c.text.slice(0, MAX_MESSAGE), ...(cleanQuick(c.qr) ? { qr: cleanQuick(c.qr) } : {}), ...(cleanReply(c.rp) ? { rp: cleanReply(c.rp) } : {}) }
     case 'menu': {
       const cat = cleanCatalog(c.cat)
       return isMid(c.mid) && cat ? { t: 'menu', mid: c.mid, cat } : null
@@ -408,6 +433,12 @@ export function decodePayload(content: string): Payload | null {
       return isMid(c.mid) && typeof c.ok === 'boolean' ? { t: 'meet-r', mid: c.mid, ok: c.ok } : null
     case 'rx':
       return isMid(c.mid) && isReaction(c.e) ? { t: 'rx', mid: c.mid, e: c.e } : null
+    case 'dis':
+      return isDisappear(c.s) ? { t: 'dis', s: c.s } : null
+    case 'del':
+      return isMid(c.mid) ? { t: 'del', mid: c.mid } : null
+    case 'edit':
+      return isMid(c.mid) && typeof c.text === 'string' && c.text.trim() ? { t: 'edit', mid: c.mid, text: c.text.slice(0, MAX_MESSAGE) } : null
     case 'typ':
       return isNum(c.at) ? { t: 'typ', at: c.at } : null
     case 'near':
@@ -441,6 +472,14 @@ export function decodePayload(content: string): Payload | null {
       if (!isValidNick(prof.nick)) return null
       return { t: 'rl', slot: c.slot, n: prof.nick, d: prof.description, tags: prof.tags, ib: cleanInbox(c.ib) }
     }
+    case 'g-dis':
+      return isHex64(c.gid) && isDisappear(c.s) ? { t: 'g-dis', gid: c.gid, s: c.s } : null
+    case 'g-del':
+      return isHex64(c.gid) && isMid(c.mid) ? { t: 'g-del', gid: c.gid, mid: c.mid } : null
+    case 'g-edit':
+      return isHex64(c.gid) && isMid(c.mid) && typeof c.text === 'string' && c.text.trim()
+        ? { t: 'g-edit', gid: c.gid, mid: c.mid, text: c.text.slice(0, MAX_MESSAGE) }
+        : null
     case 'g-rx':
       return isHex64(c.gid) && isMid(c.mid) && isReaction(c.e) ? { t: 'g-rx', gid: c.gid, mid: c.mid, e: c.e } : null
     case 'g-typ':

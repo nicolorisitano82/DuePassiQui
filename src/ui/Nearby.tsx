@@ -152,7 +152,7 @@ export function ChatsTab({ openChat, selected }: ListProps) {
 
   return (
     <div className="page">
-      <GrowthRows openChat={openChat} />
+      {st.mode !== 'shop' && <GrowthRows openChat={openChat} />}
       {incoming.length > 0 && (
         <section>
           <h2 className="section-title">
@@ -224,9 +224,11 @@ export function ChatsTab({ openChat, selected }: ListProps) {
       <section>
         <h2 className="section-title">
           {L.chats} <span className="count">{L.active(others.filter((c) => c.status === 'active').length)}</span>
-          <button className="head-action" onClick={() => setCreating(true)}>
-            <IconGroup size={16} /> {G.newGroup}
-          </button>
+          {st.mode !== 'shop' && (
+            <button className="head-action" onClick={() => setCreating(true)}>
+              <IconGroup size={16} /> {G.newGroup}
+            </button>
+          )}
         </h2>
         {others.length === 0 ? (
           <div className="empty">

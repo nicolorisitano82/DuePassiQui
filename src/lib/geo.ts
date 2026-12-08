@@ -9,6 +9,13 @@ export function watchFix(onFix: (f: Fix) => void, onError: (msg: string) => void
     onError(tr().err.geoUnsupported)
     return () => {}
   }
+  // Solo in sviluppo: posizione finta "lat,lon" (duepassiqui.devFix), per provare più identità
+  // nella stessa zona anche dopo una ricarica, senza GPS.
+  const dev = import.meta.env.DEV ? localStorage.getItem('duepassiqui.devFix')?.split(',').map(Number) : undefined
+  if (dev?.length === 2 && dev.every(Number.isFinite)) {
+    const t = setTimeout(() => onFix({ lat: dev[0], lon: dev[1], acc: 20 }), 50)
+    return () => clearTimeout(t)
+  }
   const id = navigator.geolocation.watchPosition(
     (p) => onFix({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }),
     (e) =>

@@ -68,6 +68,10 @@ import {
   cleanPlace,
   MAX_VOICE_S,
   REACTIONS,
+  EDIT_WINDOW_MS,
+  isDisappear,
+  MAX_QUOTE,
+  type Reply,
   type Availability,
   type AvailabilityKind,
   type ContentPayload,
@@ -88,9 +92,11 @@ import { GroupCalls } from './groupCalls'
 import { SilentDisco } from './disco'
 import { lightwave } from './lightwave'
 import { addStar } from './stars'
-import { clearSession, fromHex, loadSession, saveSession, savedChatCount } from './store'
+import { clearSession, fromHex, loadSession, saveSession, savedChatCount, selectStore } from './store'
+import { cachedHealth, forgetLastCell, lastCell, saveHealth, saveLastCell } from './warm'
 import { tr } from '../i18n'
-import { parseBiz, parseBizLink, type Biz, type BizKind, type Catalog } from './biz'
+import { bizContent, bizLeaveContent, bizLinkHash, bizTags, parseBiz, parseBizLink, type Biz, type BizKind, type Catalog } from './biz'
+import { saveShopKey, saveShopTicket, setShopOpen, shopConfig, shopKey, shopMissing, shopTicket } from './shop'
 import { setFollow } from './follow'
 import { blockedForever, longIdentity, longKey, rememberBlock, rememberMet, saveTicket, trust } from './identity'
 import { mineTicket, validTicket } from './ticket'
@@ -106,6 +112,7 @@ import { cityById } from './places'
 import { KIND_SPOT, MAX_SPOT, SPOT_EVERY_MS, SPOT_MAX_DAYS, SPOT_POW, MAX_EVENT_MEMBERS, MAX_PLANS_PER_DAY, PLAN_AHEAD_MS, PLAN_LASTS_MS } from './config'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { KIND_VOUCH, REP_CACHE_MS, TICKET_REQUIRED_FROM, VOUCH_NS, VOUCH_POW } from './config'
+import { BIZ_POW, MAX_MESSAGE } from './config'
 
 /**
  * Gestore di eventi dai relay protetto: un evento malformato o un errore nel gestirlo (anche
@@ -131,10 +138,10 @@ type From = 'me' | 'them'
  * author: chi ha scritto (solo nei gruppi). reactions: chiave di chi reagisce → emoji (una a testa;
  * la mia è sotto la mia chiave).
  */
-type Base = { id: string; at: number; author?: string; reactions?: Record<string, string> }
+type Base = { id: string; at: number; author?: string; reactions?: Record<string, string>; xp?: number /* scade a questo istante (messaggi a tempo) */ }
 
 export type Msg =
-  | (Base & { from: From; kind: 'text'; text: string; delivery?: Delivery; qr?: string[] }) // qr: risposte rapide di un'attività
+  | (Base & { from: From; kind: 'text'; text: string; delivery?: Delivery; qr?: string[]; reply?: Reply; edited?: boolean }) // qr: risposte rapide di un'attività
   | (Base & { from: From; kind: 'menu'; cat: Catalog; delivery?: Delivery }) // listino di un'attività
   | (Base & { from: From; kind: 'loc'; lat: number; lon: number; acc: number; exp: number; delivery?: Delivery })
   | (Base & {
@@ -198,6 +205,8 @@ export type Conv = {
   /** Chat nata dalla roulette: dura fino a `until`, poi resta solo se entrambi scelgono di continuare. */
   roulette?: { until: number; mine?: boolean; theirs?: boolean }
   group?: GroupInfo
+  /** Messaggi a tempo: durata in secondi per i nuovi messaggi (assente = spenti). */
+  dis?: number
   /**
    * Chat segreta (secret.ts) con `peer`: conversazione a parte, solo in memoria. `mine`: l'ho
    * proposta io. `code`: codice di sicurezza da confrontare sui due telefoni.
@@ -282,6 +291,13 @@ export type State = {
   room: RoomMsg[]
   /** Chat da aprire dopo un invito o un evento via link. */
   openRequest: string | null
+  /**
+   * `shop`: questo dispositivo fa da attività (modalità attività, vedi shop.ts): si annuncia come
+   * attività, accetta da solo i clienti e li saluta. Mai insieme all'identità personale.
+   */
+  mode: 'person' | 'shop'
+  /** Modalità attività: biglietto d'ingresso pronto (senza, l'annuncio non viene accettato). */
+  shopReady: boolean
 }
 
 export type Plan = { id: string; pubkey: string; nick: string; k: AvailabilityKind; at: number; place: string; exp: number; ib: string[] }
@@ -467,7 +483,7 @@ type SecretSession = {
   queue: Promise<unknown>
 }
 /** Cosa può passare in una chat segreta: messaggi, foto, video, vocali, posizione, reazioni, conferme. */
-const SECRET_INNER = new Set<Payload['t']>(['msg', 'loc', 'img', 'blob', 'rx', 'typ', 'ack', 'got', 'seen'])
+const SECRET_INNER = new Set<Payload['t']>(['msg', 'loc', 'img', 'blob', 'rx', 'dis', 'del', 'edit', 'typ', 'ack', 'got', 'seen'])
 const uniq = (xs: string[]) => [...new Set(xs)]
 const strList = (x: unknown) => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : [])
 /** Buste NIP-17 aperte al secondo, al massimo (vedi onWrap). */
@@ -503,6 +519,11 @@ type GroupOutgoing = {
  *  - inbox: scelti dalla chiave del destinatario → chi scrive sa dove consegnare senza chiedere.
  * Chi vede la tua zona non vede con chi parli, e viceversa.
  */
+/** Cosa accetta un'attività dai clienti. */
+const SHOP_PAYLOADS = new Set<string>(['req', 'msg', 'img', 'blob', 'loc', 'ack', 'got', 'bye', 'dec', 'typ', 'rx', 'seen', 'del', 'edit', 'dis'])
+
+const toHexKey = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+
 class Session {
   private state: State
   private listeners = new Set<() => void>()
@@ -617,6 +638,12 @@ class Session {
     this.stunServers = list.length ? list : PUBLIC_STUN
   }
   private releaseLock: (() => void) | null = null
+  // Riapertura rapida (vedi warm.ts)
+  private resumeTicket: string | undefined
+  private wakeNext = false
+  private cellFromCache = false
+  private announceTimer: ReturnType<typeof setTimeout> | undefined
+  private wokeBy = new Map<string, number>()
   private epoch = 0 // invalida le operazioni asincrone di una sessione già chiusa
 
   constructor() {
@@ -654,6 +681,8 @@ class Session {
       safeLink: null,
       plans: [],
       openRequest: null,
+      mode: 'person',
+      shopReady: false,
       trips: [],
       room: [],
     }
@@ -681,15 +710,20 @@ class Session {
   // --- persistenza ---
   private saveTimer: ReturnType<typeof setTimeout> | undefined
 
+  /** Si salvano le chat? Sempre per l'attività (i clienti tornano), per le persone a scelta. */
+  private persists() {
+    return this.state.remember || this.state.mode === 'shop'
+  }
+
   private scheduleSave() {
-    if (!this.state.remember || !this.sk) return
+    if (!this.persists() || !this.sk) return
     clearTimeout(this.saveTimer)
     this.saveTimer = setTimeout(() => this.saveNow(), 400)
   }
 
   private saveNow() {
     clearTimeout(this.saveTimer)
-    if (!this.state.remember || !this.sk) return
+    if (!this.persists() || !this.sk) return
     // Le chat segrete non si salvano mai: né messaggi, né in coda, né file da cancellare.
     const secret = (k: string) => !!this.state.convs[k]?.secret || this.secrets.has(k)
     saveSession({
@@ -702,6 +736,7 @@ class Session {
       uploads: [...this.uploads].filter(([, u]) => !secret(u.pubkey)).map(([mid, u]) => ({
         mid, pubkey: u.pubkey, up: u.up, expiresAt: u.expiresAt,
       })),
+      ...(this.ticket ? { ticket: this.ticket } : {}),
     })
   }
 
@@ -712,6 +747,7 @@ class Session {
     if (remember) this.saveNow()
     else {
       clearSession()
+      forgetLastCell()
       this.set({ savedChats: 0 })
     }
   }
@@ -807,13 +843,18 @@ class Session {
 
   // --- ciclo di vita ---
   /** `here`: l'app è attiva in un'altra scheda e l'utente sceglie di usarla in questa. */
-  async activate(here = false) {
+  async activate(here = false, shop = false) {
     if (this.state.status !== 'idle' && this.state.status !== 'error') return
-    if (!isValidNick(this.state.profile.nick)) {
+    if (shop) {
+      const missing = shopMissing(shopConfig())
+      if (missing) {
+        this.set({ status: 'error', error: tr().shop.missing[missing], errorKind: null })
+        return
+      }
+    } else if (!isValidNick(this.state.profile.nick)) {
       this.set({ status: 'error', error: tr().err.needNick })
       return
-    }
-    if (!this.state.profile.description) {
+    } else if (!this.state.profile.description) {
       this.set({ status: 'error', error: tr().err.needDesc })
       return
     }
@@ -830,14 +871,31 @@ class Session {
       return
     }
     this.releaseLock = release
-    // Sessione salvata (browser chiuso senza disattivarsi): stessa chiave, stesse chat.
-    const saved = this.state.remember ? loadSession() : null
-    // Identità con reputazione (facoltativa): stessa chiave a ogni attivazione.
-    const long = saved ? null : longKey(generateSecretKey)
-    this.sk = saved ? fromHex(saved.sk) : long ? long.sk : generateSecretKey()
+    selectStore(shop)
+    let saved: ReturnType<typeof loadSession>
+    if (shop) {
+      // Attività: chiave propria e stabile (il QR non cambia), chat salvate a parte.
+      const hex = shopKey() ?? toHexKey(generateSecretKey())
+      if (!shopKey()) saveShopKey(hex)
+      saved = loadSession()
+      if (saved && saved.sk !== hex) saved = null
+      this.sk = fromHex(hex)
+      this.set({ mode: 'shop', shopReady: false, radius: shopConfig().radius })
+      setShopOpen(true)
+    } else {
+      // Sessione salvata (browser chiuso senza disattivarsi): stessa chiave, stesse chat.
+      saved = this.state.remember ? loadSession() : null
+      // Identità con reputazione (facoltativa): stessa chiave a ogni attivazione.
+      const long = saved ? null : longKey(generateSecretKey)
+      this.sk = saved ? fromHex(saved.sk) : long ? long.sk : generateSecretKey()
+      this.set({ mode: 'person', shopReady: false })
+    }
     this.pk = getPublicKey(this.sk)
+    this.resumeTicket = saved?.ticket
+    // Ripresa di una sessione salvata: al primo annuncio chi è in zona si riannuncia subito.
+    this.wakeNext = !!saved
     this.prepareTicket(epoch)
-    this.loadSafeLink()
+    if (!shop) this.loadSafeLink()
     this.pool = new SimplePool({ enablePing: true, enableReconnect: true })
     fastReconnect(this.pool)
     this.seen = new Set(saved?.seen ?? [])
@@ -850,8 +908,23 @@ class Session {
     })
 
     // 1. Verifica dei relay: chi non inoltra/conserva gli eventi viene saltato da tutti allo stesso modo.
-    this.healthy = await probeRelays(this.pool, PRESENCE_POOL, INBOX_POOL)
-    if (epoch !== this.epoch) return
+    // Verificati da poco (riapertura dell'app): si parte subito da quell'esito e si ricontrolla in
+    // background, invece di aspettare il relay più lento.
+    const pools = uniq([...PRESENCE_POOL, ...INBOX_POOL])
+    const cached = cachedHealth(pools)
+    if (cached) {
+      this.healthy = cached
+      const pool = this.pool
+      void probeRelays(pool, PRESENCE_POOL, INBOX_POOL).then((h) => {
+        if (epoch !== this.epoch || !h.size) return
+        this.healthy = h
+        saveHealth(pools, h)
+      })
+    } else {
+      this.healthy = await probeRelays(this.pool, PRESENCE_POOL, INBOX_POOL)
+      if (epoch !== this.epoch) return
+      if (this.healthy.size) saveHealth(pools, this.healthy)
+    }
     const okPresence = PRESENCE_POOL.filter((u) => this.healthy.has(u)).length
     const okInbox = INBOX_POOL.filter((u) => this.healthy.has(u)).length
     if ((okPresence === 0 || okInbox === 0) && this.state.extraRelays.length === 0) {
@@ -873,7 +946,14 @@ class Session {
     this.saveNow()
 
     // 3. Posizione → zona → relay di presenza. Senza posizione le chat continuano a funzionare.
-    this.startGeo(epoch)
+    // L'attività invece sta ferma dove è il negozio.
+    if (shop) void this.placeShop(epoch)
+    else {
+      this.startGeo(epoch)
+      // Mentre il GPS si scalda (su iPhone anche parecchi secondi): ultima zona, se recente.
+      const recent = this.state.remember ? lastCell() : null
+      if (recent) void this.useCell(recent, epoch, true)
+    }
 
     window.addEventListener('pagehide', this.onPageHide)
     document.addEventListener('visibilitychange', this.onVisibility)
@@ -883,9 +963,83 @@ class Session {
     this.timers.push(
       window.setInterval(() => this.publishPresence(), PRESENCE_INTERVAL_MS),
       window.setInterval(() => this.prunePeers(), 5_000),
-      window.setInterval(() => this.pruneZone(), 30_000),
-      window.setInterval(() => this.rouletteTick(), 3_000),
+      window.setInterval(() => this.sweepExpired(), 1_000),
     )
+    if (!shop) {
+      this.timers.push(
+        window.setInterval(() => this.pruneZone(), 30_000),
+        window.setInterval(() => this.rouletteTick(), 3_000),
+      )
+    }
+  }
+
+  // ---------- Modalità attività ----------
+
+  /** Il negozio si annuncia dalla sua posizione fissa, non da quella del dispositivo. */
+  private async placeShop(epoch: number) {
+    const place = shopConfig().place
+    if (!place) return
+    const cell = cellOf({ lat: place.lat, lon: place.lon, acc: 0 })
+    const { presence, listen } = await this.presenceRelaysFor(cell)
+    if (epoch !== this.epoch) return
+    this.set({ cell, status: 'online', geoError: null, net: { ...this.state.net, presence, listen } })
+    this.subscribePresence()
+    this.publishPresence()
+  }
+
+  /** Scheda dell'attività modificata col negozio aperto: nuovo annuncio subito. */
+  shopUpdated() {
+    if (this.state.mode !== 'shop' || !this.pool) return
+    const cfg = shopConfig()
+    const cell = cfg.place ? cellOf({ lat: cfg.place.lat, lon: cfg.place.lon, acc: 0 }) : null
+    if (cfg.radius !== this.state.radius || (cell && cell !== this.state.cell)) {
+      this.set({ radius: cfg.radius })
+      void this.placeShop(this.epoch)
+    } else this.publishPresence()
+  }
+
+  /** Link (e QR) che apre la chat con l'attività, anche da lontano. */
+  shopLink(): string | null {
+    if (this.state.mode !== 'shop' || !this.pk) return null
+    const { info } = shopConfig()
+    return this.linkBase() + bizLinkHash(this.pk, info.kind, info.name)
+  }
+
+  /**
+   * Chiude il negozio: sparisce subito dall'elenco in zona. Le chat restano (salvate): i clienti
+   * possono scrivere anche a negozio chiuso, i messaggi si leggono alla riapertura.
+   */
+  async closeShop() {
+    if (this.state.mode !== 'shop') return
+    await Promise.race([Promise.allSettled(this.publishPresence(true)), new Promise((r) => setTimeout(r, 2000))])
+    this.saveNow()
+    setShopOpen(false)
+    this.teardown()
+    selectStore(false)
+    this.set({
+      status: 'idle', error: null, errorKind: null, mode: 'person', shopReady: false, radius: loadPrefs().radius,
+      peers: {}, biz: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET, savedChats: this.state.remember ? savedChatCount() : 0,
+    })
+  }
+
+  /** Nuovo cliente (o cliente che torna): si accetta sempre e si saluta. */
+  private shopRequest(from: string, p: Extract<Payload, { t: 'req' }>) {
+    if (this.isBlocked(from)) return
+    const conv = this.state.convs[from]
+    const at = Date.now()
+    this.noteInbox(from, p.ib)
+    const profile = { nick: p.n, description: p.d, tags: p.tags }
+    const wasActive = conv?.status === 'active'
+    if (conv) this.updateConv(from, { status: 'active', profile })
+    else this.setConv({ pubkey: from, status: 'active', profile, messages: [], unread: 0, updatedAt: at })
+    if (!wasActive) this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: tr().shop.newCustomer })
+    if (p.text) this.pushMsg(from, { id: localId(), at, from: 'them', kind: 'text', text: p.text })
+    // Cliente nuovo senza messaggio (il caso tipico): si segna comunque, così al bancone suona l'avviso.
+    else if (!wasActive) this.updateConv(from, { unread: (this.state.convs[from]?.unread ?? 0) + 1 })
+    void this.send(from, { t: 'acc' })
+    if (wasActive) return
+    const cfg = shopConfig()
+    this.sendText(from, cfg.greeting || tr().shop.defaultGreeting(cfg.info.name))
   }
 
   private startGeo(epoch: number) {
@@ -893,7 +1047,15 @@ class Session {
     this.stopGeo = watchFix(
       (fix) => void this.onFix(fix, epoch),
       (err) => {
-        if (epoch === this.epoch) this.set({ geoError: err })
+        if (epoch !== this.epoch) return
+        // Ero visibile solo grazie alla zona ricordata e il GPS non risponde: meglio sparire.
+        if (this.cellFromCache) {
+          this.cellFromCache = false
+          this.publishPresence(true)
+          this.set({ geoError: err, cell: null, status: 'locating', peers: {}, biz: {} })
+          return
+        }
+        this.set({ geoError: err })
       },
     )
   }
@@ -927,6 +1089,7 @@ class Session {
   }
 
   async deactivate() {
+    if (this.state.mode === 'shop') return this.closeShop()
     this.calls.hangup()
     this.groupCalls.leave()
     const active = Object.values(this.state.convs).filter((c) => c.status === 'active')
@@ -940,6 +1103,7 @@ class Session {
       new Promise((r) => setTimeout(r, 2000)),
     ])
     clearSession() // "Disattiva" cancella tutto: chiave, chat, file in sospeso
+    forgetLastCell()
     this.teardown()
     this.set({
       status: 'idle', error: null, peers: {}, biz: {}, convs: {}, blocked: [], cell: null, net: EMPTY_NET, savedChats: 0,
@@ -1000,6 +1164,10 @@ class Session {
     this.repQueue.clear()
     clearTimeout(this.peersTimer)
     this.peersTimer = undefined
+    clearTimeout(this.announceTimer)
+    this.announceTimer = undefined
+    this.wokeBy.clear()
+    this.cellFromCache = false
     clearTimeout(this.wrapTimer)
     this.wrapTimer = undefined
     this.wrapQueue = []
@@ -1037,7 +1205,7 @@ class Session {
    */
   private onPageHide = () => {
     this.publishPresence(true)
-    if (this.state.remember) {
+    if (this.persists()) {
       this.saveNow()
       return
     }
@@ -1060,8 +1228,17 @@ class Session {
     if (e.persisted) this.resume()
   }
 
+  /**
+   * "Svegliati": connessioni riaperte, chat riascoltate, nuovo annuncio con il segnale di ritorno
+   * (chi è in zona si riannuncia subito). Lo usa il tocco sulla pillola di stato nell'app installata.
+   */
+  refresh() {
+    this.resume()
+  }
+
   private resume = () => {
     if (!this.pool || !this.pk) return
+    this.wakeNext = true
     // Connessioni morte durante il background (frequente con l'app sulla schermata Home):
     // riaperte subito invece di aspettare il ping; le sottoscrizioni ripartono da sole.
     void healRelays(this.pool)
@@ -1121,13 +1298,22 @@ class Session {
   // --- posizione / presenza ---
   private async onFix(fix: Fix, epoch: number) {
     this.onSpotFix(fix)
-    const cell = cellOf(fix)
+    this.cellFromCache = false
+    await this.useCell(cellOf(fix), epoch)
+  }
+
+  /** Zona trovata (dal GPS o, alla riapertura, l'ultima usata): relay, ascolto, annuncio. */
+  private async useCell(cell: string, epoch: number, fromCache = false) {
     // Stessa zona e già visibile: niente da fare. Se invece non risultavo ancora visibile (es.
     // "Riprova" dopo un errore), la posizione si usa comunque.
     if (cell === this.state.cell && this.state.status === 'online') return
+    // La zona ricordata non deve sovrascrivere quella vera, se il GPS è arrivato prima.
+    if (fromCache && this.state.cell) return
     const { presence, listen } = await this.presenceRelaysFor(cell)
-    if (epoch !== this.epoch) return
+    if (epoch !== this.epoch || (fromCache && this.state.cell)) return
+    if (fromCache) this.cellFromCache = true
     this.set({ cell, status: 'online', geoError: null, net: { ...this.state.net, presence, listen } })
+    if (!fromCache && this.state.remember && this.state.mode === 'person') saveLastCell(cell)
     this.subscribePresence()
     this.publishPresence()
   }
@@ -1144,6 +1330,7 @@ class Session {
       },
       { onevent: safeEv('presence', (ev) => (ev.kind === KIND_BIZ ? this.onBiz(ev) : this.onPresence(ev))) },
     )
+    if (this.state.mode === 'shop') return // al negozio servono solo gli arrivi in zona
     this.subscribeReports()
     this.subscribeZone()
     this.subscribeSpots()
@@ -1162,13 +1349,17 @@ class Session {
    */
   private publishPresence(leave = false): Promise<string>[] {
     if (!this.pool || !this.sk || !this.pk || !this.state.cell) return []
+    const shop = this.state.mode === 'shop'
+    // Attività senza biglietto: l'annuncio verrebbe scartato. Parte appena il biglietto è pronto.
+    if (shop && !leave && !this.ticket) return []
+    const pow = shop ? BIZ_POW : POW_DIFFICULTY
     this.lastPresenceAt = Date.now()
     if (leave) {
       this.presenceGen++
       this.presenceAgain = false
-      return this.sendPresence(mineNow(this.presenceTemplate(true), POW_DIFFICULTY))
+      return this.sendPresence(mineNow(this.presenceTemplate(true), pow))
     }
-    this.announceOpenGroups()
+    if (!shop) this.announceOpenGroups()
     // Già in calcolo: si ripete dopo, con i dati aggiornati (nickname, disponibilità…).
     if (this.presenceMining) {
       this.presenceAgain = true
@@ -1177,7 +1368,7 @@ class Session {
     this.presenceMining = true
     const gen = this.presenceGen
     const sk = this.sk
-    void mine(this.presenceTemplate(false), POW_DIFFICULTY)
+    void mine(this.presenceTemplate(false), pow)
       .then((mined) => {
         if (gen === this.presenceGen && this.sk === sk) this.sendPresence(mined)
       })
@@ -1194,6 +1385,17 @@ class Session {
   private presenceTemplate(leave: boolean) {
     const cell = this.state.cell!
     const now = Math.floor(Date.now() / 1000)
+    if (this.state.mode === 'shop') {
+      const cfg = shopConfig()
+      const ib = this.state.net.inbox.filter((u) => INBOX_POOL.includes(u))
+      return {
+        kind: KIND_BIZ,
+        pubkey: this.pk!,
+        created_at: now,
+        tags: bizTags(cell, now, Math.ceil(PEER_TTL_MS / 1000)),
+        content: leave ? bizLeaveContent() : bizContent(cfg.info, cfg.radius, ib, this.ticket ?? ''),
+      }
+    }
     return {
       kind: KIND_PRESENCE,
       pubkey: this.pk!,
@@ -1211,6 +1413,7 @@ class Session {
             this.publicProfile(), this.state.radius, this.state.net.inbox.filter((u) => INBOX_POOL.includes(u)),
             this.state.available, 0, this.ticket, this.isLongIdentity(),
             !!this.state.roulette && this.state.roulette.until > Date.now(),
+            this.takeWake(),
           ),
     }
   }
@@ -1284,13 +1487,42 @@ class Session {
     this.setPeers({ ...this.peersNow(), [p.pubkey]: p })
     // Solo per chi rinnova l'annuncio (è attivo): un annuncio vecchio ripetuto da un relay
     // ("fantasma" di una sessione chiusa) non deve far cambiare nickname.
-    if (prev && p.at > prev.at) this.checkNickClash(p)
-    // Nuovo arrivato: ci annunciamo subito, così ci vede senza aspettare il prossimo giro.
-    if (!prev && Date.now() - this.lastPresenceAt > 3_000) this.publishPresence()
+    if (prev && p.at > prev.at && this.state.mode !== 'shop') this.checkNickClash(p)
+    // Nuovo arrivato, o appena tornato (app riaperta): ci annunciamo subito, così ci vede senza
+    // aspettare il prossimo giro. Al ritorno rispondiamo al massimo ogni 20 s alla stessa chiave.
+    if (!prev) this.announceSoon()
+    else if (p.wake && Date.now() - (this.wokeBy.get(p.pubkey) ?? 0) > 20_000) {
+      this.wokeBy.set(p.pubkey, Date.now())
+      if (this.wokeBy.size > 500) this.wokeBy.clear()
+      this.announceSoon()
+    }
+  }
+
+  /**
+   * Annuncio a breve: subito se l'ultimo è di più di 1 s fa, altrimenti appena passa. Subito
+   * davvero, senza timer: nelle schede in background il browser li rimanda anche di molti secondi.
+   * Che tutta la zona non risponda nello stesso istante lo garantisce già il proof-of-work, che
+   * richiede a ciascuno un tempo diverso.
+   */
+  private announceSoon() {
+    if (this.announceTimer) return
+    const wait = 1_000 - (Date.now() - this.lastPresenceAt)
+    if (wait <= 0) return void this.publishPresence()
+    this.announceTimer = setTimeout(() => {
+      this.announceTimer = undefined
+      this.publishPresence()
+    }, wait)
+  }
+
+  /** Il prossimo annuncio porta il segnale di ritorno (una volta sola). */
+  private takeWake(): boolean {
+    const w = this.wakeNext
+    this.wakeNext = false
+    return w
   }
 
   private onBiz(ev: NostrEvent) {
-    if (this.isBlocked(ev.pubkey)) return
+    if (ev.pubkey === this.pk || this.isBlocked(ev.pubkey)) return
     const b = parseBiz(ev, Math.floor(Date.now() / 1000))
     if (!b) return
     const prev = this.state.biz[b.pubkey]
@@ -1411,6 +1643,11 @@ class Session {
   }
 
   private onPayload(from: string, p: Payload, trustChecked = false) {
+    if (this.state.mode === 'shop') {
+      // L'attività parla solo in chat: niente gruppi, chat segrete, chiamate, roulette, posizione dal vivo.
+      if (!SHOP_PAYLOADS.has(p.t)) return
+      if (p.t === 'req') return this.shopRequest(from, p)
+    }
     if (isGroupPayload(p)) return this.onGroupPayload(from, p)
     if (p.t === 'sx' || p.t === 'sx-req' || p.t === 'sx-acc' || p.t === 'sx-end') {
       void this.onSecret(from, p).catch((e) => console.warn('[DuePassiQui] chat segreta', e))
@@ -1519,6 +1756,15 @@ class Session {
       case 'rx':
         if (conv.status === 'active') this.applyReaction(from, p.mid, from, p.e)
         return
+      case 'dis':
+        if (conv.status === 'active') this.applyDisappear(from, p.s, from)
+        return
+      case 'del':
+        if (conv.status === 'active') this.applyDelete(from, p.mid, from)
+        return
+      case 'edit':
+        if (conv.status === 'active') this.applyEdit(from, p.mid, from, p.text)
+        return
       case 'typ':
         if (conv.status === 'active') this.noteTyping(from, from, p.at)
         return
@@ -1561,7 +1807,7 @@ class Session {
     this.seen.add(key)
 
     this.clearTyping(from, from)
-    if (p.t === 'msg') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'text', text: p.text, ...(conv.biz && p.qr ? { qr: p.qr } : {}) })
+    if (p.t === 'msg') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'text', text: p.text, ...(conv.biz && p.qr ? { qr: p.qr } : {}), ...(p.rp ? { reply: p.rp } : {}) })
     if (p.t === 'menu' && conv.biz) this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'menu', cat: p.cat })
     if (p.t === 'meet') this.pushMsg(from, { id: p.mid, at, from: 'them', ...meetFields(p), answers: { [from]: true } }) // chi propone c'è
     if (p.t === 'loc') this.pushMsg(from, { id: p.mid, at, from: 'them', kind: 'loc', lat: p.lat, lon: p.lon, acc: p.acc, exp: p.exp })
@@ -1824,6 +2070,7 @@ class Session {
   private pushMsg(pubkey: string, m: Msg) {
     const c = this.state.convs[pubkey]
     if (!c) return
+    if (c.dis && m.from !== 'system') m = { ...m, xp: m.at + c.dis * 1000 }
     this.setConv({
       ...c,
       messages: [...c.messages, m],
@@ -1849,6 +2096,7 @@ class Session {
    */
   async requestChat(pubkey: string, text: string, via?: { profile: Profile; ib?: string[]; inv?: string }) {
     const peer = this.state.peers[pubkey]
+    if (this.state.mode === 'shop') return // l'attività non inizia le chat: risponde
     if ((!peer && !via) || this.state.convs[pubkey] || pubkey === this.pk || this.isBlocked(pubkey)) return
     if (via?.ib) this.noteInbox(pubkey, via.ib)
     const at = Date.now()
@@ -1891,12 +2139,19 @@ class Session {
     await this.send(pubkey, { t: 'dec' })
   }
 
-  sendText(pubkey: string, text: string) {
+  /** `replyTo`: id del messaggio a cui si risponde (citato con un estratto). */
+  sendText(pubkey: string, text: string, replyTo?: string) {
     const t = text.trim()
     if (!t || this.state.convs[pubkey]?.status !== 'active') return
     const mid = randomHex(8)
-    this.pushMsg(pubkey, { id: mid, at: Date.now(), from: 'me', kind: 'text', text: t, delivery: 'sending' })
-    this.sendContent(pubkey, { t: 'msg', mid, text: t })
+    const q = replyTo ? this.state.convs[pubkey]?.messages.find((x) => x.id === replyTo) : undefined
+    const rp: Reply | undefined = q && q.from !== 'system' && /^[0-9a-f]{16}$/.test(q.id)
+      ? { m: q.id, t: (q.kind === 'text' ? q.text : '📎').slice(0, MAX_QUOTE) }
+      : undefined
+    this.pushMsg(pubkey, { id: mid, at: Date.now(), from: 'me', kind: 'text', text: t, delivery: 'sending', ...(rp ? { reply: rp } : {}) })
+    // Attività: ogni messaggio porta le risposte rapide, così i pulsanti restano sotto l'ultimo.
+    const qr = this.state.mode === 'shop' && !this.state.convs[pubkey]?.group ? shopConfig().quick : []
+    this.sendContent(pubkey, { t: 'msg', mid, text: t, ...(qr.length ? { qr } : {}), ...(rp ? { rp } : {}) })
   }
 
   async shareLocation(pubkey: string) {
@@ -2120,6 +2375,105 @@ class Session {
     this.applyReaction(key, mid, this.pk, next)
     if (c.group) this.toMembers(c, { t: 'g-rx', gid: key, mid, e: next })
     else void this.send(key, { t: 'rx', mid, e: next })
+  }
+
+  /** Imposta i messaggi a tempo della chat (nei gruppi solo chi li gestisce). */
+  setDisappear(key: string, s: number) {
+    const c = this.state.convs[key]
+    if (!c || c.status !== 'active' || !isDisappear(s) || (c.dis ?? 0) === s) return
+    if (c.group && c.group.admin !== this.pk) return
+    this.applyDisappear(key, s, this.pk ?? '')
+    if (c.group) this.toMembers(c, { t: 'g-dis', gid: key, s })
+    else void this.send(key, { t: 'dis', s })
+  }
+
+  private applyDisappear(key: string, s: number, who: string) {
+    const c = this.state.convs[key]
+    if (!c || (c.dis ?? 0) === s) return
+    const nick = who === this.pk ? '' : c.group ? (c.group.members.find((x) => x.pk === who)?.n ?? '') : c.profile.nick
+    const text = tr().chat.disChanged(s, nick)
+    const next: Conv = { ...c }
+    if (s) next.dis = s
+    else delete next.dis
+    this.setConv(next)
+    this.pushMsg(key, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text })
+  }
+
+  /** Toglie i messaggi scaduti (messaggi a tempo). */
+  private sweepExpired() {
+    const now = Date.now()
+    let changed: Record<string, Conv> | null = null
+    for (const c of Object.values(this.state.convs)) {
+      if (!c.messages.some((m) => m.from !== 'system' && m.xp && m.xp <= now)) continue
+      for (const m of c.messages) if (m.from !== 'system' && m.xp && m.xp <= now && m.kind === 'media' && m.url?.startsWith('blob:')) URL.revokeObjectURL(m.url)
+      changed ??= { ...this.state.convs }
+      changed[c.pubkey] = { ...c, messages: c.messages.filter((m) => m.from === 'system' || !m.xp || m.xp > now) }
+    }
+    if (changed) this.set({ convs: changed })
+  }
+
+  /** Posso ancora modificare / cancellare per tutti? Solo miei messaggi, entro 24 ore. */
+  canAmend(key: string, mid: string): boolean {
+    const m = this.state.convs[key]?.messages.find((x) => x.id === mid)
+    return !!m && m.from === 'me' && Date.now() - m.at < EDIT_WINDOW_MS && this.state.convs[key]?.status === 'active'
+  }
+
+  /** Cancella un mio messaggio per tutti. */
+  deleteMessage(key: string, mid: string) {
+    const c = this.state.convs[key]
+    if (!c || !this.canAmend(key, mid)) return
+    const o = this.outbox.get(mid)
+    if (o) {
+      clearTimeout(o.timer)
+      this.outbox.delete(mid)
+    }
+    const go = this.gOutbox.get(mid)
+    if (go) {
+      clearTimeout(go.timer)
+      this.gOutbox.delete(mid)
+    }
+    this.removeMsg(key, mid)
+    if (c.group) this.toMembers(c, { t: 'g-del', gid: key, mid })
+    else void this.send(key, { t: 'del', mid })
+  }
+
+  /** Modifica un mio messaggio di testo. */
+  editMessage(key: string, mid: string, text: string) {
+    const c = this.state.convs[key]
+    const m = c?.messages.find((x) => x.id === mid)
+    const t = text.trim().slice(0, MAX_MESSAGE)
+    if (!c || !t || !m || m.from !== 'me' || m.kind !== 'text' || !this.canAmend(key, mid) || t === m.text) return
+    this.updateMsg(key, mid, { text: t, edited: true })
+    if (c.group) this.toMembers(c, { t: 'g-edit', gid: key, mid, text: t })
+    else void this.send(key, { t: 'edit', mid, text: t })
+  }
+
+  private removeMsg(key: string, mid: string) {
+    const c = this.state.convs[key]
+    const m = c?.messages.find((x) => x.id === mid)
+    if (!c || !m) return
+    if (m.from !== 'system' && m.kind === 'media' && m.url?.startsWith('blob:')) URL.revokeObjectURL(m.url)
+    this.setConv({ ...c, messages: c.messages.filter((x) => x.id !== mid) })
+  }
+
+  /** Cancellazione ricevuta: solo l'autore, entro 24 ore. Se il messaggio arriva dopo, viene ignorato. */
+  private applyDelete(key: string, mid: string, who: string) {
+    const c = this.state.convs[key]
+    if (!c) return
+    this.seen.add(c.group ? `${key}:${who}:${mid}` : `${who}:${mid}`)
+    const m = c.messages.find((x) => x.id === mid)
+    if (!m || m.from !== 'them' || (c.group && m.author !== who)) return
+    if (Date.now() - m.at > EDIT_WINDOW_MS) return
+    this.removeMsg(key, mid)
+  }
+
+  private applyEdit(key: string, mid: string, who: string, text: string) {
+    const c = this.state.convs[key]
+    const m = c?.messages.find((x) => x.id === mid)
+    if (!c || !m || m.from !== 'them' || m.kind !== 'text' || (c.group && m.author !== who)) return
+    if (Date.now() - m.at > EDIT_WINDOW_MS) return
+    const t = text.trim().slice(0, MAX_MESSAGE)
+    if (t) this.updateMsg(key, mid, { text: t, edited: true })
   }
 
   private applyReaction(key: string, mid: string, who: string, e: string) {
@@ -2502,6 +2856,11 @@ class Session {
   }
 
   /** L'interfaccia ha aperto la chat richiesta dal link. */
+  /** Torna alla schermata iniziale dopo un errore d'attivazione (es. scheda dell'attività incompleta). */
+  clearError() {
+    if (this.state.status === 'error') this.set({ status: 'idle', error: null, errorKind: null })
+  }
+
   clearOpenRequest() {
     if (this.state.openRequest) this.set({ openRequest: null })
   }
@@ -3395,7 +3754,15 @@ class Session {
   private prepareTicket(epoch: number) {
     const pk = this.pk
     if (!pk) return
-    const saved = this.isLongIdentity() ? longIdentity()?.ticket : undefined
+    if (this.state.mode === 'shop') {
+      const t = shopTicket(pk)
+      if (t) {
+        this.ticket = t
+        this.set({ shopReady: true })
+        return
+      }
+    }
+    const saved = (this.isLongIdentity() ? longIdentity()?.ticket : undefined) ?? this.resumeTicket
     if (saved && validTicket(pk, saved)) {
       this.ticket = saved
       return
@@ -3405,7 +3772,10 @@ class Session {
       .then((t) => {
         if (epoch !== this.epoch || this.pk !== pk) return
         this.ticket = t
-        if (this.isLongIdentity()) saveTicket(t)
+        if (this.state.mode === 'shop') {
+          saveShopTicket(t)
+          this.set({ shopReady: true })
+        } else if (this.isLongIdentity()) saveTicket(t)
         if (this.state.cell) this.publishPresence() // annuncio di nuovo, ora con il biglietto
       })
       .catch(() => {
@@ -4216,7 +4586,7 @@ class Session {
         const x = p.c
         const base = { id: x.mid, at, from: 'them' as const, author: from }
         this.clearTyping(p.gid, from)
-        if (x.t === 'msg') this.pushMsg(p.gid, { ...base, kind: 'text', text: x.text })
+        if (x.t === 'msg') this.pushMsg(p.gid, { ...base, kind: 'text', text: x.text, ...(x.rp ? { reply: x.rp } : {}) })
         if (x.t === 'meet') this.pushMsg(p.gid, { ...base, ...meetFields(x), answers: { [from]: true } })
         if (x.t === 'loc') this.pushMsg(p.gid, { ...base, kind: 'loc', lat: x.lat, lon: x.lon, acc: x.acc, exp: x.exp })
         if (x.t === 'img') this.pushMsg(p.gid, { ...base, kind: 'media', media: 'image', state: 'ready', url: x.data, ...(x.ttl ? { ttl: x.ttl } : {}) })
@@ -4239,6 +4609,15 @@ class Session {
       }
       case 'g-rx':
         if (g && c.status === 'active' && isMember) this.applyReaction(p.gid, p.mid, from, p.e)
+        return
+      case 'g-dis':
+        if (g && c.status === 'active' && isMember && from === g.admin) this.applyDisappear(p.gid, p.s, from)
+        return
+      case 'g-del':
+        if (g && c.status === 'active' && isMember) this.applyDelete(p.gid, p.mid, from)
+        return
+      case 'g-edit':
+        if (g && c.status === 'active' && isMember) this.applyEdit(p.gid, p.mid, from, p.text)
         return
       case 'g-typ':
         if (g && c.status === 'active' && isMember) this.noteTyping(p.gid, from, p.at)

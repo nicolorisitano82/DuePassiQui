@@ -8,6 +8,7 @@ import { LegalLinks } from './Profile'
 import { AdBanner } from './site'
 import { acceptTerms, termsAccepted } from '../lib/terms'
 import { openTour } from './Tour'
+import { ShopCard, ShopSetup } from './Shop'
 
 export function Setup() {
   const st = useSession()
@@ -18,6 +19,7 @@ export function Setup() {
   const [tags, setTags] = useState(st.profile.tags.join(', '))
   const [relays, setRelays] = useState(st.extraRelays.join('\n'))
   const [adult, setAdult] = useState(termsAccepted())
+  const [shop, setShop] = useState(false)
 
   const tagList = tags.split(',').map((x) => x.trim()).filter(Boolean)
 
@@ -38,6 +40,8 @@ export function Setup() {
     void session.activate()
   }
 
+  if (shop) return <ShopSetup onBack={() => (setShop(false), session.clearError())} />
+
   return (
     <div className="page">
       {/* Errore dell'attivazione in cima: dopo il tocco la pagina riparte dall'alto. */}
@@ -46,7 +50,7 @@ export function Setup() {
           <p>{st.error}</p>
           {(st.errorKind === 'otherTab' || st.errorKind === 'movedTab') && (
             <div className="actions">
-              <button className="primary small" onClick={() => void session.activate(true)}>
+              <button className="primary small" onClick={() => void session.activate(true, st.mode === 'shop')}>
                 {t.err.useHere}
               </button>
             </div>
@@ -144,6 +148,8 @@ export function Setup() {
           {t.tour.again}
         </button>
       </section>
+
+      <ShopCard onOpen={() => setShop(true)} />
 
       <div className="lang-row">
         <LangPicker />

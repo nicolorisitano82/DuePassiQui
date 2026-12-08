@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { VIEW_TIMERS } from '../lib/config'
-import { MAX_MEET_PLACE, REACTIONS, type Reaction, type ViewTimer } from '../lib/protocol'
+import { DISAPPEAR_OPTIONS, MAX_MEET_PLACE, REACTIONS, type Reaction, type ViewTimer } from '../lib/protocol'
 import type { Tab } from '../App'
 import { session, type Conv, type Delivery, type Msg } from '../lib/session'
 import { useI18n } from '../i18n'
@@ -49,6 +49,9 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const [attach, setAttach] = useState<null | 'menu' | 'meet'>(null)
   const [reporting, setReporting] = useState(false)
   const [reacting, setReacting] = useState<string | null>(null)
+  const [disOpen, setDisOpen] = useState(false)
+  const [replyTo, setReplyTo] = useState<string | null>(null)
+  const [editing, setEditing] = useState<string | null>(null)
   const [verifying, setVerifying] = useState(false)
   const [beacon, setBeacon] = useState(false)
   const [safeOpen, setSafeOpen] = useState(false)
@@ -78,6 +81,9 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const group = conv.group
   const secret = conv.secret
   const biz = conv.biz
+  // Chat con un'attività, o io sono l'attività (modalità negozio): niente funzioni da persona a persona.
+  const shopMode = st.mode === 'shop'
+  const plain = !group && !secret && !biz && !shopMode
   const live = st.biz[pubkey]
   const offer = live && offerActive(live) ? live.offer : undefined
   const S = t.secret
@@ -95,8 +101,11 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!text.trim()) return
-    session.sendText(pubkey, text)
+    if (editing) session.editMessage(pubkey, editing, text)
+    else session.sendText(pubkey, text, replyTo ?? undefined)
     setText('')
+    setEditing(null)
+    setReplyTo(null)
   }
 
   // Chi sta scrivendo (avvisi recenti). Nei gruppi con i nomi.
@@ -226,7 +235,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             <IconGroup size={23} />
           </button>
         )}
-        {!group && !secret && !biz && active && config.calls.enabled && (
+        {plain && active && config.calls.enabled && (
           <>
             <button className="icon accent" onClick={() => void session.calls.start(pubkey, false)} aria-label={t.call.startVoice} title={t.call.startVoice}>
               <IconPhone size={21} />
@@ -241,6 +250,9 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
         </button>
         {menu && (
           <div className="menu" onClick={() => setMenu(false)}>
+            {active && !biz && !shopMode && (!group || group.admin === session.me) && (
+              <button onClick={() => setDisOpen(true)}>{L.disTitle}{conv.dis ? ` · ${L.disLabel(conv.dis)}` : ''}</button>
+            )}
             {group ? (
               <>
                 {group.event && <button onClick={() => setEventQr(true)}>{t.event.qr}</button>}
@@ -256,15 +268,17 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
                   </button>
                 )}
               </>
-            ) : biz ? (
+            ) : biz || shopMode ? (
               <>
-                <button
-                  onClick={() =>
-                    setFollow(pubkey, followed[pubkey] ? null : { n: conv.profile.nick, k: biz.kind, ...(offer ? { offer } : {}) })
-                  }
-                >
-                  {followed[pubkey] ? t.biz.unfollow : t.biz.follow}
-                </button>
+                {biz && (
+                  <button
+                    onClick={() =>
+                      setFollow(pubkey, followed[pubkey] ? null : { n: conv.profile.nick, k: biz.kind, ...(offer ? { offer } : {}) })
+                    }
+                  >
+                    {followed[pubkey] ? t.biz.unfollow : t.biz.follow}
+                  </button>
+                )}
                 <button onClick={() => session.closeChat(pubkey)}>{L.close}</button>
                 <button className="danger" onClick={() => session.block(pubkey)}>
                   {L.block}
@@ -310,18 +324,18 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
 
       {!wide && <Switcher current={pubkey} openChat={openChat} goTab={goTab} />}
       {!group && <ReportWarn pubkey={person} />}
-      {!group && !secret && !biz && <SecretBar pubkey={pubkey} openChat={openChat} />}
+      {plain && <SecretBar pubkey={pubkey} openChat={openChat} />}
       {biz && offer && (
         <div className="biz-offer banner">
           🔥 <b>{offer.text}</b> <span className="muted">· {t.biz.until(offerUntil(offer.until))}</span>
         </div>
       )}
-      {!group && !secret && !biz && active && <NearBar pubkey={pubkey} />}
-      {!group && !secret && !biz && active && <RouletteBar pubkey={pubkey} />}
-      {!group && !secret && !biz && <SafeGuardBanner pubkey={pubkey} />}
-      {!group && !secret && !biz && safeOpen && <SafeSheet withKey={pubkey} onClose={() => setSafeOpen(false)} />}
-      {!group && !secret && !biz && active && !beacon && <BeaconBanner pubkey={pubkey} onOpen={() => setBeacon(true)} />}
-      {!group && !secret && !biz && active && beacon && <BeaconScreen pubkey={pubkey} onClose={() => setBeacon(false)} />}
+      {plain && active && <NearBar pubkey={pubkey} />}
+      {plain && active && <RouletteBar pubkey={pubkey} />}
+      {plain && <SafeGuardBanner pubkey={pubkey} />}
+      {plain && safeOpen && <SafeSheet withKey={pubkey} onClose={() => setSafeOpen(false)} />}
+      {plain && active && !beacon && <BeaconBanner pubkey={pubkey} onOpen={() => setBeacon(true)} />}
+      {plain && active && beacon && <BeaconScreen pubkey={pubkey} onClose={() => setBeacon(false)} />}
 
       {group && active && <DiscoBar gid={pubkey} />}
       {group && running && config.calls.enabled && (
@@ -398,6 +412,8 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               picking={reacting === m.id}
               onPick={(open) => setReacting(open ? m.id : null)}
               onOpen={setViewing}
+              onReply={(id) => (setEditing(null), setReplyTo(id))}
+              onEdit={(id, tx) => (setReplyTo(null), setEditing(id), setText(tx))}
               author={showAuthor ? { pk: m.author ?? '', nick: memberNick(conv, m.author) } : undefined}
               hold={!!secret}
             />
@@ -487,6 +503,16 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             hidden
             onChange={(e) => onPick(e.target.files?.[0])}
           />
+          {(editing || replyTo) && (() => {
+            const q = conv.messages.find((x) => x.id === (editing ?? replyTo))
+            const qt = q && q.from !== 'system' ? (q.kind === 'text' ? q.text : '📎') : ''
+            return (
+              <div className="compose-ctx">
+                <span><b>{editing ? L.editing : L.replyingTo}</b> {qt.slice(0, 80)}</span>
+                <button type="button" className="link" onClick={() => (setEditing(null), setReplyTo(null), editing && setText(''))} aria-label={L.cancel}>✕</button>
+              </div>
+            )
+          })()}
           <input
             className="grow"
             value={text}
@@ -546,6 +572,18 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             <button className="ghost" onClick={() => setCodeOpen(false)}>
               {S.done}
             </button>
+          </div>
+        </div>
+      )}
+      {disOpen && (
+        <div className="sheet-backdrop" onClick={() => setDisOpen(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-title">{L.disTitle}</div>
+            {DISAPPEAR_OPTIONS.map((s) => (
+              <button key={s} className={(conv.dis ?? 0) === s ? 'chip on' : 'chip'} onClick={() => (session.setDisappear(pubkey, s), setDisOpen(false))}>
+                {L.disLabel(s)}
+              </button>
+            ))}
           </div>
         </div>
       )}
@@ -667,6 +705,8 @@ type BubbleProps = {
   m: Msg
   pubkey: string
   onOpen: (id: string) => void
+  onReply: (id: string) => void
+  onEdit: (id: string, text: string) => void
   author?: Author
   canReact: boolean
   picking: boolean
@@ -752,7 +792,14 @@ function QuickReplies({ conv }: { conv: Conv }) {
   )
 }
 
-function Bubble({ m, pubkey, onOpen, author, canReact, picking, onPick, hold = false }: BubbleProps) {
+/** Messaggio citato: se è ancora qui, il testo attuale; altrimenti l'estratto ricevuto. */
+function QuoteBox({ rp, pubkey }: { rp: { m: string; t: string }; pubkey: string }) {
+  const orig = session.getState().convs[pubkey]?.messages.find((x) => x.id === rp.m)
+  const t = orig && orig.from !== 'system' && orig.kind === 'text' ? orig.text : rp.t
+  return <blockquote className="quote">{t.slice(0, 120) || '📎'}</blockquote>
+}
+
+function Bubble({ m, pubkey, onOpen, onReply, onEdit, author, canReact, picking, onPick, hold = false }: BubbleProps) {
   const L = useI18n().t.chat
   const press = useLongPress(() => canReact && onPick(true))
   const time = new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -777,12 +824,24 @@ function Bubble({ m, pubkey, onOpen, author, canReact, picking, onPick, hold = f
           ))}
         </div>
       )}
+      {picking && (
+        <div className="msg-actions" onClick={(e) => e.stopPropagation()}>
+          <button className="link" onClick={() => (onReply(m.id), onPick(false))}>{L.reply}</button>
+          {m.kind === 'text' && session.canAmend(pubkey, m.id) && (
+            <button className="link" onClick={() => (onEdit(m.id, m.text), onPick(false))}>{L.editMsg}</button>
+          )}
+          {session.canAmend(pubkey, m.id) && (
+            <button className="link" onClick={() => (onPick(false), confirm(L.deleteMsgConfirm) && session.deleteMessage(pubkey, m.id))}>{L.deleteMsg}</button>
+          )}
+        </div>
+      )}
       {author && (
         <span className="author" style={{ '--author-hue': hue } as React.CSSProperties}>
           <Badge pubkey={author.pk} size={16} />
           {author.nick}
         </span>
       )}
+      {m.kind === 'text' && m.reply && <QuoteBox rp={m.reply} pubkey={pubkey} />}
       {m.kind === 'text' && <span className="text">{m.text}</span>}
       {m.kind === 'loc' && <LocBody m={m} />}
       {m.kind === 'meet' && <MeetBody m={m} pubkey={pubkey} />}
@@ -791,6 +850,7 @@ function Bubble({ m, pubkey, onOpen, author, canReact, picking, onPick, hold = f
       {m.kind === 'media' && m.media === 'pdf' && <PdfBody m={m} />}
       {m.kind === 'media' && m.media !== 'audio' && m.media !== 'pdf' && (m.ttl ? <TimedBody m={m} onOpen={() => onOpen(m.id)} /> : <MediaBody m={m} hold={hold && m.from === 'them'} />)}
       <span className="time">
+        {m.kind === 'text' && m.edited && <i className="edited">{L.edited} · </i>}
         {time}
         {m.delivery && (
           <span className={`tick ${m.delivery}`} title={L.delivery[m.delivery]}>

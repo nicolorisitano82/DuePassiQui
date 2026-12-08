@@ -14,7 +14,15 @@ import type { Conv, Msg } from './session'
  * a tempo non devono sopravvivere per principio.
  */
 
-const KEY = 'duepassiqui.session'
+const PERSON_KEY = 'duepassiqui.session'
+/** Le chat della modalità attività si salvano a parte: non si mescolano mai con quelle personali. */
+const SHOP_KEY = 'duepassiqui.shopSession'
+let KEY = PERSON_KEY
+
+/** Quale archivio usare: personale o dell'attività (si sceglie all'attivazione). */
+export function selectStore(shop: boolean) {
+  KEY = shop ? SHOP_KEY : PERSON_KEY
+}
 const VERSION = 1
 
 /** Oltre questo tempo dall'ultimo salvataggio la sessione non viene ripresa. */
@@ -37,6 +45,8 @@ export type Saved = {
   outbox: SavedOutgoing[]
   goutbox: SavedGroupOutgoing[]
   uploads: SavedUpload[]
+  /** Biglietto d'ingresso della chiave: alla ripresa l'annuncio è valido da subito. */
+  ticket?: string
 }
 
 const toHex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
@@ -70,6 +80,7 @@ export function saveSession(data: {
   outbox: SavedOutgoing[]
   goutbox: SavedGroupOutgoing[]
   uploads: SavedUpload[]
+  ticket?: string
 }) {
   const convs = Object.fromEntries(
     Object.entries(data.convs).map(([pk, c]) => [pk, { ...c, messages: c.messages.map(storableMsg) }]),
@@ -84,6 +95,7 @@ export function saveSession(data: {
     outbox: data.outbox,
     goutbox: data.goutbox,
     uploads: data.uploads,
+    ...(data.ticket ? { ticket: data.ticket } : {}),
   }
   try {
     localStorage.setItem(KEY, JSON.stringify(saved))
@@ -92,14 +104,15 @@ export function saveSession(data: {
   }
 }
 
-export function loadSession(): Saved | null {
+export function loadSession(key = KEY): Saved | null {
   try {
-    const raw = localStorage.getItem(KEY)
+    const raw = localStorage.getItem(key)
     if (!raw) return null
     const s = JSON.parse(raw) as Saved
     if (s?.v !== VERSION || typeof s.sk !== 'string' || !/^[0-9a-f]{64}$/.test(s.sk)) return null
-    if (Date.now() - s.savedAt > SAVED_MAX_AGE_MS) {
-      clearSession()
+    // Le chat dell'attività non scadono: il negozio può restare chiuso per le ferie.
+    if (key === PERSON_KEY && Date.now() - s.savedAt > SAVED_MAX_AGE_MS) {
+      localStorage.removeItem(key)
       return null
     }
     return {
@@ -126,6 +139,6 @@ export function clearSession() {
 
 /** Numero di chat salvate (per la schermata iniziale), senza caricare tutto lo stato. */
 export function savedChatCount(): number {
-  const s = loadSession()
+  const s = loadSession(PERSON_KEY)
   return s ? Object.keys(s.convs).length : 0
 }

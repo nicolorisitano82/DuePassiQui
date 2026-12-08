@@ -11,7 +11,7 @@ import { Qr } from './Qr'
 const hhmm = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
 /** Condividi o copia un link, con un testo già pronto. */
-function ShareRow({ url, text }: { url: string; text: string }) {
+export function ShareRow({ url, text }: { url: string; text: string }) {
   const { t } = useI18n()
   const [copied, setCopied] = useState(false)
   return (
@@ -28,7 +28,7 @@ function ShareRow({ url, text }: { url: string; text: string }) {
   )
 }
 
-function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   const { t } = useI18n()
   return (
     <div className="sheet-backdrop" onClick={onClose}>

@@ -231,6 +231,7 @@ export class Bot extends EventEmitter {
   private listen: string[] = []
   private known = new Map<string, number>()
   private lastAnnounce = 0
+  private arrivalTimer: ReturnType<typeof setTimeout> | undefined
   private timer: ReturnType<typeof setInterval> | undefined
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private customers: Record<string, Customer> = {}
@@ -337,7 +338,7 @@ export class Bot extends EventEmitter {
     this.zoneSub = this.pool.subscribe(
       this.listen,
       { kinds: [KIND_PRESENCE], '#g': cells, '#t': [APP_TAG] },
-      { onevent: (ev) => this.onArrival(ev.pubkey) },
+      { onevent: (ev) => this.onArrival(ev.pubkey, /"w":1[,}]/.test(ev.content)) },
     )
     await this.announce()
     this.timer = setInterval(() => void this.announce().catch((e) => this.emit('error', e)), PRESENCE_INTERVAL_MS)
@@ -351,6 +352,7 @@ export class Bot extends EventEmitter {
   async stop(): Promise<void> {
     if (!this.pool) return
     clearInterval(this.timer)
+    clearTimeout(this.arrivalTimer)
     for (const o of this.outbox.values()) clearTimeout(o.timer)
     this.outbox.clear()
     this.inboxSub?.close()
@@ -446,14 +448,22 @@ export class Bot extends EventEmitter {
     return list
   }
 
-  private onArrival(pk: string) {
+  /** `wake`: l'app di quella persona è appena stata riaperta e chiede a tutti di riannunciarsi. */
+  private onArrival(pk: string, wake = false) {
     const now = Date.now()
     const prev = this.known.get(pk)
     this.known.set(pk, now)
     if (this.known.size > 2_000) for (const [k, t] of this.known) if (now - t > PEER_TTL_MS) this.known.delete(k)
-    if (prev && now - prev < PEER_TTL_MS) return
-    if (now - this.lastAnnounce < 3_000) return
-    void this.announce().catch((e) => this.emit('error', e))
+    if (prev && now - prev < PEER_TTL_MS && !wake) return
+    // Appena annunciato: si riannuncia appena passa un secondo (non si salta: chi è appena
+    // arrivato o tornato potrebbe non aver ricevuto quello di prima).
+    if (this.arrivalTimer) return
+    const wait = 1_000 - (now - this.lastAnnounce)
+    if (wait <= 0) return void this.announce().catch((e) => this.emit('error', e))
+    this.arrivalTimer = setTimeout(() => {
+      this.arrivalTimer = undefined
+      void this.announce().catch((e) => this.emit('error', e))
+    }, wait)
   }
 
   private async announce(leave = false) {

@@ -11,6 +11,7 @@ import { DevicePicker } from './Devices'
 import { TrustSettings } from './Trust'
 import { ConstellationCard } from './Constellation'
 import { openTour } from './Tour'
+import { AppLockSettings } from './Lock'
 
 const host = (u: string) => u.replace('wss://', '')
 
@@ -118,6 +119,7 @@ export function ProfileTab() {
             <span className="muted small">{L.rememberHint}</span>
           </span>
         </label>
+        <AppLockSettings />
         <button className="danger-btn" onClick={() => session.deactivate()}>
           {L.deactivate}
         </button>

@@ -1487,6 +1487,20 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 .biz-offer b { color: var(--accent); }
 .biz-offer.banner { margin: 0; padding: 8px 14px; background: var(--accent-soft); border-bottom: 1px solid var(--hair); }
 .card.biz .actions .ghost.on { color: var(--accent); }
+
+/* Modalità attività */
+.shop-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.shop-kinds .chip { display: inline-flex; align-items: center; gap: 6px; }
+.shop-card h3 { margin: 0 0 4px; }
+.counter-head h2 { margin: 0; }
+.counter-head .row { display: flex; gap: 12px; align-items: center; }
+.counter-status { margin: 2px 0; font-weight: 600; color: var(--warn); }
+.counter-status.ok { color: var(--ok); }
+.counter-qr { text-align: center; }
+.counter-qr h3 { margin: 0 0 8px; }
+.counter-qr .share-row { justify-content: center; }
+.counter-hint { text-align: center; margin: 4px 16px; }
+.counter-actions { justify-content: center; margin: 8px 0 24px; }
 .quick-replies { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin: 4px 0 8px; }
 .quick-replies .chip {
   flex: 0 0 auto; padding: 7px 14px; border-radius: 999px; font-weight: 600; color: var(--accent);
@@ -1517,3 +1531,19 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
   flex: 0 0 auto; padding: 6px 12px; border-radius: 999px; font-weight: 600; font-size: 14px; text-decoration: none;
   color: var(--accent); background: var(--surface); box-shadow: inset 0 0 0 1px var(--accent-soft);
 }
+
+.bubble .quote { margin: 0 0 4px; padding: 4px 8px; border-left: 3px solid currentColor; opacity: .75; font-size: 13px; border-radius: 4px; background: rgba(127,127,127,.15); white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.bubble .edited { font-size: 11px; opacity: .7; }
+.msg-actions { display: flex; gap: 12px; margin-bottom: 6px; flex-wrap: wrap; }
+.compose-ctx { display: flex; width: 100%; justify-content: space-between; gap: 8px; font-size: 13px; padding: 4px 8px; border-left: 3px solid var(--accent, currentColor); background: rgba(127,127,127,.12); border-radius: 4px; }
+.compose-ctx span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.lock-screen { position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; background: var(--bg, #fff); }
+.lock-screen form { display: flex; flex-direction: column; gap: 12px; align-items: center; width: min(320px, 86vw); }
+.lock-screen input { text-align: center; font-size: 24px; letter-spacing: .3em; width: 100%; }
+.applock { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.applock .row { display: flex; gap: 12px; align-items: center; }
+
+/* Pillola di stato toccabile nell'app installata: "risveglia" connessioni e lista */
+.pill-btn-wake { border: 0; font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.pill-btn-wake.waking { opacity: 0.7; }
