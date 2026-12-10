@@ -42,6 +42,8 @@ import {
   NEAR_TTL_MS,
   NEAR_SEND_MS,
 } from './config'
+import { contactSeen, getContact, isContact, markContactSeen, setContact } from './contacts'
+import { subscribeVault, vaultKey, vaultPub } from './vault'
 import { deleteUploaded, downloadDecrypt, isAllowedBlobUrl, uploadEncrypted, type BlobRef, type Uploaded } from './blossom'
 import { areaOf, cellDistanceKm, cellOf, preciseFix, watchFix, type Fix } from './geo'
 import { compressPhoto, prepareGif, preparePhoto } from './image'
@@ -214,6 +216,12 @@ export type Conv = {
   secret?: { peer: string; mine: boolean; code?: string }
   /** Chat con un'attività (bot dell'SDK): niente chiamate, verifica, posizione in tempo reale… */
   biz?: { kind: BizKind; address?: string; hours?: string }
+  /** Chat con un contatto salvato: viaggia tra le chiavi profilo (vault.ts), anche da lontano. */
+  contact?: true
+  /** L'altra persona mi ha lasciato il suo biglietto (chiave profilo e nome). */
+  card?: { pk: string; n: string }
+  /** Le ho lasciato il mio biglietto. */
+  cardSent?: boolean
   status: ConvStatus
   profile: Profile
   messages: Msg[]
@@ -522,6 +530,11 @@ type GroupOutgoing = {
 /** Cosa accetta un'attività dai clienti. */
 const SHOP_PAYLOADS = new Set<string>(['req', 'msg', 'img', 'blob', 'loc', 'ack', 'got', 'bye', 'dec', 'typ', 'rx', 'seen', 'del', 'edit', 'dis'])
 
+/** Cosa passa tra contatti salvati: messaggi, foto, video, vocali, reazioni, conferme. */
+const CONTACT_PAYLOADS = new Set<string>(['msg', 'img', 'blob', 'ack', 'got', 'seen', 'typ', 'rx', 'del', 'edit', 'dis'])
+/** I messaggi dei contatti si cercano sui relay fino a qualche giorno indietro (le buste NIP-17 hanno l'ora sfalsata fino a 2 giorni). */
+const CONTACT_LOOKBACK_S = 4 * 24 * 3600
+
 const toHexKey = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
 
 class Session {
@@ -563,6 +576,8 @@ class Session {
   /** Gruppi aperti eliminati: si ignorano gli annunci precedenti. */
   private closedOg = new Map<string, number>()
   private inboxSub: { close: () => void } | null = null
+  /** Messaggi dei contatti, indirizzati alla mia chiave profilo. */
+  private contactSub: { close: () => void; pk: string } | null = null
   private timers: number[] = []
   private seen = new Set<string>()
   private lastPresenceAt = 0
@@ -686,6 +701,7 @@ class Session {
       trips: [],
       room: [],
     }
+    subscribeVault(() => this.subscribeContacts())
   }
 
   // --- store minimale per React (useSyncExternalStore) ---
@@ -942,6 +958,7 @@ class Session {
     })
     this.flushLink()
     this.subscribeInbox()
+    this.subscribeContacts()
     if (saved) this.restorePending(saved)
     this.saveNow()
 
@@ -1189,6 +1206,8 @@ class Session {
     clearTimeout(this.typingTimer)
     this.inboxSub?.close()
     this.inboxSub = null
+    this.contactSub?.close()
+    this.contactSub = null
     this.timers.forEach((t) => clearInterval(t))
     this.timers = []
     this.pool?.destroy()
@@ -1243,6 +1262,7 @@ class Session {
     // riaperte subito invece di aspettare il ping; le sottoscrizioni ripartono da sole.
     void healRelays(this.pool)
     this.subscribeInbox()
+    this.subscribeContacts(true)
     if (this.state.cell) {
       this.subscribePresence()
       this.publishPresence()
@@ -1586,6 +1606,37 @@ class Session {
   }
 
   /**
+   * Messaggi dei contatti: arrivano alla mia chiave profilo, sui relay calcolati da quella chiave
+   * (chi mi scrive li calcola allo stesso modo). Solo con il profilo salvato attivo.
+   */
+  private async subscribeContacts(again = false) {
+    const pk = vaultPub()
+    if (!this.pool || !this.pk || this.state.mode === 'shop' || !pk) {
+      this.contactSub?.close()
+      this.contactSub = null
+      return
+    }
+    if (this.contactSub?.pk === pk && !again) return
+    this.contactSub?.close()
+    const pool = this.pool
+    const holder = { pk, close: () => {} }
+    this.contactSub = holder
+    const relays = await this.contactRelays(pk)
+    if (this.contactSub !== holder || this.pool !== pool) return
+    const sub = pool.subscribe(
+      relays,
+      { kinds: [1059], '#p': [pk], since: Math.floor(Date.now() / 1000) - CONTACT_LOOKBACK_S },
+      { onevent: safeEv('wrap', (ev) => this.onWrap(ev)) },
+    )
+    holder.close = () => sub.close()
+  }
+
+  /** Dove ricevono i messaggi i contatti: dipende solo dalla chiave profilo (più i miei relay aggiunti). */
+  private async contactRelays(pk: string): Promise<string[]> {
+    return uniq([...(await this.keyRelays(pk, INBOX_POOL)), ...this.state.extraRelays])
+  }
+
+  /**
    * Freno contro le inondazioni: aprire una busta costa calcolo (decifratura), e chiunque conosca
    * la mia chiave può mandarne. Si aprono al massimo WRAP_BUDGET buste al secondo; le altre
    * aspettano in coda (riaprendo l'app i relay ne consegnano molte insieme, e sono legittime).
@@ -1622,6 +1673,8 @@ class Session {
   private openWrap(wrap: NostrEvent) {
     if (!this.sk || this.seen.has(wrap.id)) return
     this.seen.add(wrap.id)
+    const mine = vaultPub()
+    if (mine && wrap.tags.some((t) => t[0] === 'p' && t[1] === mine)) return this.openContactWrap(wrap)
     let rumor
     try {
       rumor = nip17.unwrapEvent(wrap, this.sk) // verifica anche che il mittente non sia falsificato
@@ -1635,6 +1688,35 @@ class Session {
     const payload = decodePayload(rumor.content)
     if (!payload) return
     // Un messaggio che manda in errore il gestore si scarta: la coda dei messaggi non si ferma.
+    try {
+      this.onPayload(from, payload)
+    } catch (e) {
+      console.warn('[DuePassiQui] messaggio scartato', e)
+    }
+  }
+
+  /** Busta per la mia chiave profilo: passa solo da chi ho salvato tra i contatti. */
+  private openContactWrap(wrap: NostrEvent) {
+    const sk = vaultKey()
+    if (!sk || contactSeen(wrap.id)) return
+    let rumor
+    try {
+      rumor = nip17.unwrapEvent(wrap, sk)
+    } catch {
+      return
+    }
+    markContactSeen(wrap.id)
+    if (rumor.kind !== 14) return
+    const from = rumor.pubkey
+    const c = getContact(from)
+    if (!c || from === vaultPub() || this.isBlocked(from)) return
+    const payload = decodePayload(rumor.content)
+    if (!payload || !CONTACT_PAYLOADS.has(payload.t)) return
+    const conv = this.state.convs[from]
+    if (conv && !conv.contact) return
+    // Una conferma o un "sta scrivendo" non riaprono una chat chiusa: un messaggio sì.
+    if (!conv && !('mid' in payload && ['msg', 'img', 'blob'].includes(payload.t))) return
+    if (!conv) this.openContact(from)
     try {
       this.onPayload(from, payload)
     } catch (e) {
@@ -1786,6 +1868,9 @@ class Session {
       case 'faro':
         if (conv.status === 'active') this.onBeacon(from, p.on)
         return
+      case 'card':
+        if (conv.status === 'active') this.onCard(from, p.pk, p.n)
+        return
       case 'safe':
       case 'safe-u':
       case 'safe-sos':
@@ -1894,8 +1979,11 @@ class Session {
     if (sx) return this.sendSecret(sx, p)
     if (this.state.convs[to]?.secret) return false // chat segreta finita: niente in chiaro
     const pool = this.pool
-    const wrap = nip17.wrapEvent(this.sk, { publicKey: to }, encodePayload(p))
-    const relays = await this.inboxRelaysFor(to)
+    const contact = !!this.state.convs[to]?.contact
+    const sk = contact ? vaultKey() : this.sk
+    if (!sk || (contact && !CONTACT_PAYLOADS.has(p.t))) return false
+    const wrap = nip17.wrapEvent(sk, { publicKey: to }, encodePayload(p))
+    const relays = contact ? await this.contactRelays(to) : await this.inboxRelaysFor(to)
     try {
       await Promise.any(pool.publish(relays, wrap))
       return true
@@ -2178,7 +2266,7 @@ class Session {
     this.cancelOutbox(pubkey)
     this.calls.endWith(pubkey)
     if (this.state.approach[pubkey]) this.stopApproach(pubkey)
-    if (c.status === 'active') void this.send(pubkey, { t: 'bye' })
+    if (c.status === 'active' && !c.contact) void this.send(pubkey, { t: 'bye' })
     const convs = { ...this.state.convs }
     delete convs[pubkey]
     this.set({ convs })
@@ -2347,6 +2435,63 @@ class Session {
     }
   }
 
+  // --- contatti (biglietto e chat tra chiavi profilo) ---
+
+  /** Si può lasciare il biglietto solo in una chat normale con una persona. */
+  private cardable(c: Conv | undefined): c is Conv {
+    return !!c && c.status === 'active' && !c.group && !c.secret && !c.biz && !c.contact && this.state.mode !== 'shop'
+  }
+
+  /** Lascia il mio biglietto (chiave profilo): chi lo salva potrà scrivermi anche da lontano. */
+  async leaveCard(pubkey: string): Promise<boolean> {
+    const pk = vaultPub()
+    const c = this.state.convs[pubkey]
+    if (!pk || !this.cardable(c)) return false
+    if (!(await this.send(pubkey, { t: 'card', pk, n: this.myNick() }))) {
+      this.failNotice(pubkey)
+      return false
+    }
+    this.updateConv(pubkey, { cardSent: true })
+    this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().contacts.sent })
+    return true
+  }
+
+  private onCard(from: string, pk: string, n: string) {
+    const c = this.state.convs[from]
+    if (!this.cardable(c) || pk === vaultPub()) return
+    if (c.card?.pk === pk) return
+    this.updateConv(from, { card: { pk, n } })
+    // Già tra i contatti: si aggiorna solo il nome.
+    if (isContact(pk)) setContact(pk, { n })
+    this.pushMsg(from, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().contacts.got(c.profile.nick) })
+  }
+
+  /** Salva tra i contatti il biglietto ricevuto in questa chat. */
+  saveCard(pubkey: string) {
+    const card = this.state.convs[pubkey]?.card
+    if (!card) return
+    setContact(card.pk, { n: card.n })
+    this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().contacts.saved(card.n) })
+  }
+
+  /** Apre (o riapre) la chat con un contatto salvato. */
+  openContact(pk: string): boolean {
+    const c = getContact(pk)
+    if (!c || !vaultPub() || this.isBlocked(pk)) return false
+    const cur = this.state.convs[pk]
+    if (cur?.contact) return true
+    if (cur) return false
+    const at = Date.now()
+    this.setConv({ pubkey: pk, status: 'active', contact: true, profile: { nick: c.n, description: '', tags: [] }, messages: [], unread: 0, updatedAt: at })
+    return true
+  }
+
+  /** Toglie un contatto (e chiude la chat con lui, se aperta). */
+  removeContact(pk: string) {
+    setContact(pk, null)
+    if (this.state.convs[pk]?.contact) void this.closeChat(pk)
+  }
+
   block(pubkey: string): void {
     if (this.state.convs[pubkey]?.group) return
     const sp = this.state.convs[pubkey]?.secret?.peer
@@ -2361,6 +2506,9 @@ class Session {
     const biz = { ...this.state.biz }
     delete biz[pubkey]
     setFollow(pubkey, null)
+    setContact(pubkey, null)
+    const card = this.state.convs[pubkey]?.card
+    if (card) setContact(card.pk, null)
     this.set({ blocked: [...this.state.blocked, pubkey], peers, biz })
   }
 

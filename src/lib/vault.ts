@@ -31,7 +31,7 @@ const SYNC_EVERY_MS = 20_000
 const QUERY_MS = 6_000
 
 /** Dati che seguono il profilo da un dispositivo all'altro (chiavi di localStorage). */
-const SYNCED = ['duepassiqui.prefs', 'duepassiqui.identity', 'duepassiqui.blockmem', 'duepassiqui.trust', 'duepassiqui.follow'] as const
+const SYNCED = ['duepassiqui.prefs', 'duepassiqui.identity', 'duepassiqui.blockmem', 'duepassiqui.trust', 'duepassiqui.follow', 'duepassiqui.contacts'] as const
 
 export type VaultMethod = 'phrase' | 'passkey'
 type Local = { sk: string; method: VaultMethod; words?: string; cred?: string; lastSync: number; hash: string; relays: number }
@@ -116,6 +116,16 @@ export function useVault() {
   )
 }
 export const vaultWords = () => local?.words ?? null
+/** Chiave del profilo salvato (per i contatti): mai usata nella presenza. */
+export const vaultKey = (): Uint8Array | null => (local ? hexToBytes(local.sk) : null)
+let pubMemo: [string, string] | null = null
+export function vaultPub(): string | null {
+  if (!local) return null
+  if (pubMemo?.[0] !== local.sk) pubMemo = [local.sk, getPublicKey(hexToBytes(local.sk))]
+  return pubMemo[1]
+}
+/** Avvisa quando il profilo salvato si attiva, si scollega o cambia stato. */
+export const subscribeVault = (f: () => void) => (listeners.add(f), () => void listeners.delete(f))
 
 // ---------- dati ----------
 

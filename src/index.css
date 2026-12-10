@@ -1571,3 +1571,9 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 /* Pillola di stato toccabile nell'app installata: "risveglia" connessioni e lista */
 .pill-btn-wake { border: 0; font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .pill-btn-wake.waking { opacity: 0.7; }
+
+/* Contatti */
+.card-banner { display: flex; align-items: center; gap: 10px; padding: 8px 14px; font-size: 14px; background: var(--accent-soft); border-bottom: 1px solid var(--hair); }
+.card-banner .pill-btn { flex: 0 0 auto; }
+.contact-row .row { align-items: center; }
+.contact-row .who { font-weight: 600; }

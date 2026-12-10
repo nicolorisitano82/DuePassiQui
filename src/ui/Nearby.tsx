@@ -16,6 +16,8 @@ import { Badge, BizBadge, ConvBadge, GroupBadge, Tags, ago, convPreview, lastMes
 import { AdBanner } from './site'
 import { offerActive, offerUntil, type Biz } from '../lib/biz'
 import { setFollow, useFollowed } from '../lib/follow'
+import { useContacts } from '../lib/contacts'
+import { useVault } from '../lib/vault'
 
 const PAGE = 30
 /** Sul telefono il banner 300×250 compare come card dopo le prime persone in lista. */
@@ -279,6 +281,8 @@ export function ChatsTab({ openChat, selected }: ListProps) {
         )}
       </section>
 
+      {st.mode !== 'shop' && <ContactList openChat={openChat} />}
+
       {creating && (
         <NewGroup
           onClose={() => setCreating(false)}
@@ -289,6 +293,35 @@ export function ChatsTab({ openChat, selected }: ListProps) {
         />
       )}
     </div>
+  )
+}
+
+/** Contatti salvati: si può scrivere anche a chi non è più in zona. */
+function ContactList({ openChat }: { openChat: (pk: string) => void }) {
+  const { t } = useI18n()
+  const K = t.contacts
+  const contacts = useContacts()
+  const vault = useVault()
+  const list = Object.entries(contacts).sort((a, b) => a[1].n.localeCompare(b[1].n))
+  if (!list.length) return null
+  return (
+    <section className="contacts">
+      <h2 className="section-title">
+        {K.title} <span className="count">{list.length}</span>
+      </h2>
+      <p className="muted small biz-hint">{vault.on ? K.hint : K.needVault}</p>
+      {list.map(([pk, c]) => (
+        <div key={pk} className="card person contact-row">
+          <div className="row">
+            <Badge pubkey={pk} />
+            <div className="grow who">{c.n}</div>
+            <button className="pill-btn" disabled={!vault.on} onClick={() => session.openContact(pk) && openChat(pk)}>
+              {K.write}
+            </button>
+          </div>
+        </div>
+      ))}
+    </section>
   )
 }
 

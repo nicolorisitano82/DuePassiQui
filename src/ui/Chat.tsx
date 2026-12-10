@@ -23,6 +23,8 @@ import { Badge, ConvBadge, Tags, convPreview, lastMessage, memberNick, pendingEl
 import { MAX_GROUP_MEMBERS } from '../lib/config'
 import { setFollow, useFollowed } from '../lib/follow'
 import { offerActive, offerUntil } from '../lib/biz'
+import { useContacts } from '../lib/contacts'
+import { useVault } from '../lib/vault'
 
 type MediaMsg = Extract<Msg, { kind: 'media' }>
 
@@ -66,6 +68,8 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const fileRef = useRef<HTMLInputElement>(null)
   useTick(15000)
   const followed = useFollowed()
+  const contacts = useContacts()
+  const vault = useVault()
 
   useEffect(() => {
     if (conv?.unread) session.markRead(pubkey)
@@ -81,9 +85,11 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const group = conv.group
   const secret = conv.secret
   const biz = conv.biz
+  const contact = conv.contact
+  const K = t.contacts
   // Chat con un'attività, o io sono l'attività (modalità negozio): niente funzioni da persona a persona.
   const shopMode = st.mode === 'shop'
-  const plain = !group && !secret && !biz && !shopMode
+  const plain = !group && !secret && !biz && !contact && !shopMode
   const live = st.biz[pubkey]
   const offer = live && offerActive(live) ? live.offer : undefined
   const S = t.secret
@@ -172,7 +178,11 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               group ? L.typingWho(typers) : L.typing
             ) : (
               <>
-            {biz ? (
+            {contact ? (
+              <span className="verified-tag">
+                <IconLock size={12} strokeWidth={2.2} /> {K.sub}
+              </span>
+            ) : biz ? (
               <span className="biz-tag">
                 {t.biz.kinds[biz.kind]}
                 {biz.address ? ` · ${biz.address}` : ''}
@@ -268,6 +278,16 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
                   </button>
                 )}
               </>
+            ) : contact ? (
+              <>
+                <button onClick={() => session.closeChat(pubkey)}>{K.close}</button>
+                <button className="danger" onClick={() => confirm(K.removeConfirm(conv.profile.nick)) && session.removeContact(pubkey)}>
+                  {K.remove}
+                </button>
+                <button className="danger" onClick={() => session.block(pubkey)}>
+                  {L.block}
+                </button>
+              </>
             ) : biz || shopMode ? (
               <>
                 {biz && (
@@ -300,6 +320,9 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               </>
             ) : (
               <>
+                {active && !conv.cardSent && (
+                  <button onClick={() => (vault.on ? void session.leaveCard(pubkey) : alert(K.needVault))}>{K.leave}</button>
+                )}
                 {active && <button onClick={() => void session.askSecret(pubkey).then((sid) => sid && openChat(sid))}>{S.action}</button>}
                 {active && (
                   <button onClick={() => (st.approach[pubkey] ? session.stopApproach(pubkey) : session.askApproach(pubkey))}>
@@ -325,6 +348,21 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       {!wide && <Switcher current={pubkey} openChat={openChat} goTab={goTab} />}
       {!group && <ReportWarn pubkey={person} />}
       {plain && <SecretBar pubkey={pubkey} openChat={openChat} />}
+      {plain && active && conv.card && !contacts[conv.card.pk] && (
+        <div className="card-banner banner">
+          <span className="grow">{K.banner(conv.profile.nick)}</span>
+          <button
+            className="pill-btn"
+            onClick={() => {
+              if (!vault.on) return alert(K.needVault)
+              session.saveCard(pubkey)
+              if (!conv.cardSent) void session.leaveCard(pubkey)
+            }}
+          >
+            {conv.cardSent ? K.save : K.saveBoth}
+          </button>
+        </div>
+      )}
       {biz && offer && (
         <div className="biz-offer banner">
           🔥 <b>{offer.text}</b> <span className="muted">· {t.biz.until(offerUntil(offer.until))}</span>
@@ -381,6 +419,10 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
                 </button>
               </div>
             )}
+          </div>
+        ) : contact ? (
+          <div className="chat-intro">
+            <p className="muted small">{K.intro(conv.profile.nick)}</p>
           </div>
         ) : (
           <div className="chat-intro">
@@ -467,15 +509,17 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
 
       {active ? (
         <form className="composer" onSubmit={submit}>
-          <button
-            type="button"
-            className="icon"
-            onClick={() => (setPicked(null), setGifOpen(false), setAttach((a) => (a ? null : 'menu')))}
-            title={t.meet.title}
-            aria-label={t.meet.title}
-          >
-            <IconPin />
-          </button>
+          {!contact && (
+            <button
+              type="button"
+              className="icon"
+              onClick={() => (setPicked(null), setGifOpen(false), setAttach((a) => (a ? null : 'menu')))}
+              title={t.meet.title}
+              aria-label={t.meet.title}
+            >
+              <IconPin />
+            </button>
+          )}
           <button
             type="button"
             className="icon"

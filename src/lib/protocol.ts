@@ -213,6 +213,7 @@ export type Payload =
   | { t: 'ver-c'; code: string } // verifica di persona: il codice letto sul telefono dell'altra persona
   | { t: 'ver-ok'; ok: boolean } // esito della verifica
   | { t: 'faro'; on: boolean } // ho acceso (o spento) il faro per farmi riconoscere
+  | { t: 'card'; pk: string; n: string } // biglietto: la mia chiave profilo, per ritrovarmi anche lontano
   // Roulette: abbinamento reciproco nel giro `slot`, con il profilo (come una richiesta di chat).
   | { t: 'rl'; slot: number; n: string; d: string; tags: string[]; ib: string[] }
   | { t: 'rl-k'; keep: boolean } // dopo i 5 minuti: continuo / chiudo
@@ -374,6 +375,11 @@ export function decodePayload(content: string): Payload | null {
     case 'dec':
     case 'bye':
       return { t: c.t }
+    case 'card': {
+      if (!isHex64(c.pk) || typeof c.n !== 'string') return null
+      const n = cleanProfile({ nick: c.n, description: '', tags: [] }).nick
+      return isValidNick(n) ? { t: 'card', pk: c.pk, n } : null
+    }
     case 'sx-req': {
       const o = { ec: c.ec, rsa: c.rsa }
       return isHex64(c.sid) && validOffer(o) ? { t: 'sx-req', sid: c.sid, ...o } : null
