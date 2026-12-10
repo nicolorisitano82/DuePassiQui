@@ -31,7 +31,7 @@ const SYNC_EVERY_MS = 20_000
 const QUERY_MS = 6_000
 
 /** Dati che seguono il profilo da un dispositivo all'altro (chiavi di localStorage). */
-const SYNCED = ['duepassiqui.prefs', 'duepassiqui.identity', 'duepassiqui.blockmem', 'duepassiqui.trust', 'duepassiqui.follow', 'duepassiqui.contacts'] as const
+const SYNCED = ['duepassiqui.prefs', 'duepassiqui.identity', 'duepassiqui.blockmem', 'duepassiqui.trust', 'duepassiqui.follow', 'duepassiqui.contacts', 'duepassiqui.online'] as const
 
 export type VaultMethod = 'phrase' | 'passkey'
 type Local = { sk: string; method: VaultMethod; words?: string; cred?: string; lastSync: number; hash: string; relays: number }

@@ -146,6 +146,9 @@ const it = {
     },
   },
   chat: {
+    online: 'online',
+    onlineShow: 'Mostra quando sono online',
+    onlineHint: 'Chi hai in chat vede un pallino verde mentre hai l’app aperta. Se lo spegni, non vedi neanche quello degli altri.',
     typing: 'sta scrivendo…',
     typingWho: (names: string[]) =>
       names.length === 1 ? `${names[0]} sta scrivendo…` : names.length === 2 ? `${names[0]} e ${names[1]} stanno scrivendo…` : `${names.length} persone stanno scrivendo…`,
@@ -1302,6 +1305,9 @@ const en: Dict = {
     },
   },
   chat: {
+    online: 'online',
+    onlineShow: 'Show when I am online',
+    onlineHint: 'People you chat with see a green dot while you have the app open. If you turn it off, you do not see theirs either.',
     typing: 'typing…',
     typingWho: (names: string[]) =>
       names.length === 1 ? `${names[0]} is typing…` : names.length === 2 ? `${names[0]} and ${names[1]} are typing…` : `${names.length} people are typing…`,

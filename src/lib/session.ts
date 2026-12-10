@@ -45,6 +45,8 @@ import {
 import { contactSeen, getContact, isContact, markContactSeen, setContact } from './contacts'
 import { subscribeVault, vaultKey, vaultPub } from './vault'
 import { Transfers, canReceiveFolder, type FileEnd } from './transfer'
+import { KIND_EPHEMERAL_WRAP, ephemeralWrap, unwrapAny } from './ephemeral'
+import { HEARTBEAT_MS, showOnline, subscribeShowOnline } from './online'
 import { deleteUploaded, downloadDecrypt, isAllowedBlobUrl, uploadEncrypted, type BlobRef, type Uploaded } from './blossom'
 import { areaOf, cellDistanceKm, cellOf, preciseFix, watchFix, type Fix } from './geo'
 import { compressPhoto, prepareGif, preparePhoto } from './image'
@@ -272,6 +274,8 @@ export type State = {
   available: Availability | null
   /** Chi sta scrivendo: conversazione → chiave → fino a quando (ms). Non salvato. */
   typing: Record<string, Record<string, number>>
+  /** Ultimo segnale di vita di chi ho in chat (ms); 0 = è appena uscito (app in background o chiusa). */
+  online: Record<string, number>
   /** Segnalazioni in zona: chiave segnalata → numero di persone diverse che l'hanno segnalata. */
   reports: Record<string, number>
   /** Chiavi che ho segnalato io (per non farlo due volte). */
@@ -536,7 +540,7 @@ type GroupOutgoing = {
 const SHOP_PAYLOADS = new Set<string>(['req', 'msg', 'img', 'blob', 'loc', 'ack', 'got', 'bye', 'dec', 'typ', 'rx', 'seen', 'del', 'edit', 'dis'])
 
 /** Cosa passa tra contatti salvati: messaggi, foto, video, vocali, reazioni, conferme. */
-const CONTACT_PAYLOADS = new Set<string>(['msg', 'img', 'blob', 'ack', 'got', 'seen', 'typ', 'rx', 'del', 'edit', 'dis', 'cap', 'ft-req', 'ft-acc', 'ft-sdp', 'ft-end'])
+const CONTACT_PAYLOADS = new Set<string>(['msg', 'img', 'blob', 'ack', 'got', 'seen', 'typ', 'rx', 'del', 'edit', 'dis', 'cap', 'hb', 'ft-req', 'ft-acc', 'ft-sdp', 'ft-end'])
 /** I messaggi dei contatti si cercano sui relay fino a qualche giorno indietro (le buste NIP-17 hanno l'ora sfalsata fino a 2 giorni). */
 const CONTACT_LOOKBACK_S = 4 * 24 * 3600
 
@@ -694,6 +698,7 @@ class Session {
       savedChats: prefs.remember ? savedChatCount() : 0,
       available: prefs.available ?? null,
       typing: {},
+      online: {},
       reports: {},
       reported: [],
       approach: {},
@@ -714,6 +719,12 @@ class Session {
       room: [],
     }
     subscribeVault(() => this.subscribeContacts())
+    // "Mostra quando sono online" cambiato: segnale subito (spento = "sono uscito").
+    subscribeShowOnline(() => {
+      if (!this.pk) return
+      if (showOnline()) this.heartbeat(true)
+      else for (const c of Object.values(this.state.convs)) if (c.status === 'active' && !c.group && !c.biz && !c.secret) void this.sendEphemeral(c.pubkey, { t: 'hb', on: false })
+    })
   }
 
   // --- store minimale per React (useSyncExternalStore) ---
@@ -986,6 +997,8 @@ class Session {
 
     window.addEventListener('pagehide', this.onPageHide)
     document.addEventListener('visibilitychange', this.onVisibility)
+    // Segnale di presenza alle chat attive, solo con l'app in primo piano.
+    this.timers.push(window.setInterval(() => document.visibilityState === 'visible' && this.heartbeat(true), HEARTBEAT_MS))
     window.addEventListener('online', this.resume)
     window.addEventListener('pageshow', this.onPageShow)
 
@@ -1122,6 +1135,7 @@ class Session {
     this.calls.hangup()
     this.groupCalls.leave()
     this.transfers.closeAll()
+    this.heartbeat(false)
     const active = Object.values(this.state.convs).filter((c) => c.status === 'active')
     await Promise.race([
       Promise.allSettled([
@@ -1251,8 +1265,13 @@ class Session {
 
   /** Ritorno in primo piano dopo un po': i socket potrebbero essere morti, si riparte. */
   private onVisibility = () => {
-    if (document.visibilityState === 'hidden') this.hiddenAt = Date.now()
-    else if (this.hiddenAt && Date.now() - this.hiddenAt > RESUME_AFTER_HIDDEN_MS) this.resume()
+    if (document.visibilityState === 'hidden') {
+      this.hiddenAt = Date.now()
+      this.heartbeat(false) // esco: chi ho in chat lo vede subito
+    } else {
+      if (this.hiddenAt && Date.now() - this.hiddenAt > RESUME_AFTER_HIDDEN_MS) this.resume()
+      this.heartbeat(true)
+    }
   }
 
   /** Pagina ripristinata dalla cache del browser (iOS lo fa con le app sulla schermata Home). */
@@ -1613,7 +1632,7 @@ class Session {
     // La chiave è nuova a ogni sessione: tutto ciò che arriva a questo pubkey è per noi.
     this.inboxSub = this.pool.subscribe(
       this.state.net.inbox,
-      { kinds: [1059], '#p': [this.pk] },
+      { kinds: [1059, KIND_EPHEMERAL_WRAP], '#p': [this.pk] },
       { onevent: safeEv('wrap', (ev) => this.onWrap(ev)) },
     )
   }
@@ -1638,7 +1657,7 @@ class Session {
     if (this.contactSub !== holder || this.pool !== pool) return
     const sub = pool.subscribe(
       relays,
-      { kinds: [1059], '#p': [pk], since: Math.floor(Date.now() / 1000) - CONTACT_LOOKBACK_S },
+      { kinds: [1059, KIND_EPHEMERAL_WRAP], '#p': [pk], since: Math.floor(Date.now() / 1000) - CONTACT_LOOKBACK_S },
       { onevent: safeEv('wrap', (ev) => this.onWrap(ev)) },
     )
     holder.close = () => sub.close()
@@ -1690,7 +1709,7 @@ class Session {
     if (mine && wrap.tags.some((t) => t[0] === 'p' && t[1] === mine)) return this.openContactWrap(wrap)
     let rumor
     try {
-      rumor = nip17.unwrapEvent(wrap, this.sk) // verifica anche che il mittente non sia falsificato
+      rumor = unwrapAny(wrap, this.sk) // verifica anche che il mittente non sia falsificato
     } catch {
       return
     }
@@ -1699,7 +1718,7 @@ class Session {
     const from = rumor.pubkey
     if (from === this.pk || this.isBlocked(from)) return
     const payload = decodePayload(rumor.content)
-    if (!payload) return
+    if (!payload || !this.fresh(payload, rumor.created_at)) return
     // Un messaggio che manda in errore il gestore si scarta: la coda dei messaggi non si ferma.
     try {
       this.onPayload(from, payload)
@@ -1714,17 +1733,18 @@ class Session {
     if (!sk || contactSeen(wrap.id)) return
     let rumor
     try {
-      rumor = nip17.unwrapEvent(wrap, sk)
+      rumor = unwrapAny(wrap, sk)
     } catch {
       return
     }
-    markContactSeen(wrap.id)
+    // Le buste effimere non tornano: non serve ricordarle (e non spingono fuori quelle vere).
+    if (wrap.kind !== KIND_EPHEMERAL_WRAP) markContactSeen(wrap.id)
     if (rumor.kind !== 14) return
     const from = rumor.pubkey
     const c = getContact(from)
     if (!c || from === vaultPub() || this.isBlocked(from)) return
     const payload = decodePayload(rumor.content)
-    if (!payload || !CONTACT_PAYLOADS.has(payload.t)) return
+    if (!payload || !CONTACT_PAYLOADS.has(payload.t) || !this.fresh(payload, rumor.created_at)) return
     const conv = this.state.convs[from]
     if (conv && !conv.contact) return
     // Una conferma o un "sta scrivendo" non riaprono una chat chiusa: un messaggio sì.
@@ -1751,6 +1771,9 @@ class Session {
     const conv = this.state.convs[from]
     if (conv?.group) return // una chiave di gruppo non è una persona
     const at = Date.now()
+    if (p.t === 'hb') return this.onHeartbeat(from, p.on)
+    // Qualsiasi cosa arrivi da chi ho in chat dice che è online.
+    if (conv?.status === 'active') this.markAlive(from)
 
     // "Richieste solo da chi è stato incontrato di persona": prima si leggono gli attestati.
     if (p.t === 'req' && !conv && trust().verifiedRequests && !trustChecked && p.inv !== this.inviteCode()) {
@@ -2025,6 +2048,73 @@ class Session {
     }
   }
 
+  /** Segnale effimero (non salvato dai relay): stesse chiavi e stessi relay dei messaggi. */
+  private async sendEphemeral(to: string, p: Payload): Promise<boolean> {
+    if (!this.pool || !this.sk) return false
+    const c = this.state.convs[to]
+    const contact = !!c?.contact
+    const sk = contact ? vaultKey() : this.sk
+    if (!sk || c?.secret) return false
+    const wrap = ephemeralWrap(encodePayload(p), sk, to)
+    const relays = contact ? await this.contactRelays(to) : await this.inboxRelaysFor(to)
+    try {
+      await Promise.any(this.pool.publish(relays, wrap))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Un segnale vecchio (relay lento, busta ripetuta) non dice nulla su adesso. */
+  private fresh(p: Payload, createdAt: number) {
+    return p.t !== 'hb' || Math.abs(Date.now() / 1000 - createdAt) < 180
+  }
+
+  // --- online ---
+
+  private hbSentAt = new Map<string, number>()
+
+  /** Chat con una persona a cui mandare il segnale di presenza. */
+  private hbTargets(): string[] {
+    if (this.state.mode === 'shop' || !showOnline()) return []
+    return Object.values(this.state.convs)
+      .filter((c) => c.status === 'active' && !c.group && !c.biz && !c.secret)
+      .map((c) => c.pubkey)
+  }
+
+  private heartbeat(on: boolean, only?: string) {
+    if (!this.pk) return
+    const now = Date.now()
+    for (const pk of only ? [only] : this.hbTargets()) {
+      this.hbSentAt.set(pk, now)
+      void this.sendEphemeral(pk, { t: 'hb', on })
+    }
+  }
+
+  private onHeartbeat(from: string, on: boolean) {
+    const c = this.state.convs[from]
+    if (!c || c.status !== 'active' || c.group || c.biz) return
+    if (!on) return this.setOnline(from, 0)
+    const was = this.state.online[from] ?? 0
+    this.markAlive(from, true)
+    // Era assente e torna: rispondo subito, così vede anche lui che ci sono (senza rimbalzi).
+    const fresh = Date.now() - was > HEARTBEAT_MS * 2
+    if (fresh && document.visibilityState === 'visible' && Date.now() - (this.hbSentAt.get(from) ?? 0) > 20_000 && this.hbTargets().includes(from)) {
+      this.heartbeat(true, from)
+    }
+  }
+
+  private markAlive(pk: string, force = false) {
+    const last = this.state.online[pk] ?? 0
+    if (!force && last && Date.now() - last < 20_000) return // non si riscrive lo stato a ogni messaggio
+    this.setOnline(pk, Date.now())
+  }
+
+  private setOnline(pk: string, at: number) {
+    if (this.state.online[pk] === at) return
+    this.set({ online: { ...this.state.online, [pk]: at } })
+  }
+
   /** Invio con conferma di ricezione e reinvio automatico. */
   private sendContent(pubkey: string, payload: ContentPayload) {
     const conv = this.state.convs[pubkey]
@@ -2200,7 +2290,10 @@ class Session {
     this.set({ convs: { ...this.state.convs, [c.pubkey]: c } })
     // Chat appena attiva: dico all'altra persona cosa sa fare il mio dispositivo (es. ricevere cartelle).
     if (c.status === 'active' && was !== 'active' && !c.group && !c.biz && !c.secret && this.state.mode !== 'shop') {
-      queueMicrotask(() => void this.send(c.pubkey, { t: 'cap', dir: canReceiveFolder() }))
+      queueMicrotask(() => {
+        void this.send(c.pubkey, { t: 'cap', dir: canReceiveFolder() })
+        if (document.visibilityState === 'visible') this.heartbeat(true, c.pubkey)
+      })
     }
   }
   private updateConv(pubkey: string, patch: Partial<Conv>) {

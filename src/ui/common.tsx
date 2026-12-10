@@ -6,6 +6,7 @@ import { session, type Conv, type Msg } from '../lib/session'
 import { browserLang, setLangPref, tr, useI18n, type LangPref } from '../i18n'
 import { IconLock } from './icons'
 import type { BizKind } from '../lib/biz'
+import { ONLINE_MS, useShowOnline } from '../lib/online'
 
 export function useSession() {
   return useSyncExternalStore(session.subscribe, session.getState)
@@ -100,10 +101,33 @@ export function ConvBadge({ conv, size = 46 }: { conv: Conv; size?: number }) {
         <span className="secret-lock" aria-hidden>
           <IconLock size={Math.max(9, Math.round(size * 0.36))} strokeWidth={2.6} />
         </span>
+        <OnlineDot conv={conv} size={size} />
       </span>
     )
   }
-  return conv.group ? <GroupBadge conv={conv} size={size} /> : <Badge pubkey={conv.pubkey} size={size} />
+  if (conv.group) return <GroupBadge conv={conv} size={size} />
+  return (
+    <span className="badge-wrap" style={{ width: size, height: size }}>
+      <Badge pubkey={conv.pubkey} size={size} />
+      <OnlineDot conv={conv} size={size} />
+    </span>
+  )
+}
+
+/** La persona di questa chat è online adesso (segnale recente). Spento se ho nascosto il mio stato. */
+export function useIsOnline(conv: Conv | undefined): boolean {
+  const st = useSession()
+  const show = useShowOnline()
+  if (!conv || !show || conv.status !== 'active' || conv.group || conv.biz) return false
+  const at = st.online[conv.secret?.peer ?? conv.pubkey] ?? 0
+  return at > 0 && Date.now() - at < ONLINE_MS
+}
+
+function OnlineDot({ conv, size }: { conv: Conv; size: number }) {
+  const on = useIsOnline(conv)
+  if (!on) return null
+  const d = Math.max(9, Math.round(size * 0.28))
+  return <span className="online-dot" style={{ width: d, height: d }} aria-label={tr().chat.online} />
 }
 
 /** Nickname di un membro del gruppo (o di chi ha scritto). */

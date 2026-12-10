@@ -13,12 +13,14 @@ import { ConstellationCard } from './Constellation'
 import { openTour } from './Tour'
 import { AppLockSettings } from './Lock'
 import { VaultSettings } from './Vault'
+import { setShowOnline, useShowOnline } from '../lib/online'
 
 const host = (u: string) => u.replace('wss://', '')
 
 /** Tab "Profilo": come ti vedono gli altri (modificabile al volo), lingua, stato della rete, disattivazione. */
 export function ProfileTab() {
   const st = useSession()
+  const showOn = useShowOnline()
   const { t } = useI18n()
   const L = t.profile
   const [nick, setNick] = useState(st.profile.nick)
@@ -118,6 +120,13 @@ export function ProfileTab() {
           <span>
             <b>{L.remember}</b>
             <span className="muted small">{L.rememberHint}</span>
+          </span>
+        </label>
+        <label className="toggle">
+          <input type="checkbox" checked={showOn} onChange={(e) => setShowOnline(e.target.checked)} />
+          <span>
+            <b>{t.chat.onlineShow}</b>
+            <span className="muted small">{t.chat.onlineHint}</span>
           </span>
         </label>
         <AppLockSettings />

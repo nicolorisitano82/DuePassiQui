@@ -1598,3 +1598,12 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 .bubble.me .file-bar { background: rgba(255, 255, 255, 0.3); }
 .bubble.me .file-bar span { background: #fff; }
 .pick-note { margin: -4px 0 4px 14px; }
+
+/* Online */
+.badge-wrap { position: relative; display: inline-block; flex: 0 0 auto; }
+.online-dot {
+  position: absolute; right: 0; bottom: 0; border-radius: 50%;
+  background: #34c759; box-shadow: 0 0 0 2px var(--bg, #fff);
+}
+.secret-badge { position: relative; }
+.online-tag { color: #34c759; font-weight: 600; }

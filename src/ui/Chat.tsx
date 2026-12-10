@@ -19,7 +19,7 @@ import { useSite } from './site'
 import {
   IconAlert, IconBack, IconCamera, IconCheck, IconClock, IconDoubleCheck, IconFlame, IconGroup, IconLock, IconMore, IconPhone, IconPin, IconSend, IconVideo,
 } from './icons'
-import { Badge, ConvBadge, Tags, convPreview, lastMessage, memberNick, pendingElsewhere, useSession, useTick } from './common'
+import { Badge, ConvBadge, useIsOnline, Tags, convPreview, lastMessage, memberNick, pendingElsewhere, useSession, useTick } from './common'
 import { MAX_GROUP_MEMBERS } from '../lib/config'
 import { setFollow, useFollowed } from '../lib/follow'
 import { offerActive, offerUntil } from '../lib/biz'
@@ -73,6 +73,7 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   const followed = useFollowed()
   const contacts = useContacts()
   const vault = useVault()
+  const online = useIsOnline(conv)
 
   useEffect(() => {
     if (conv?.unread) session.markRead(pubkey)
@@ -183,7 +184,9 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               group ? L.typingWho(typers) : L.typing
             ) : (
               <>
-            {contact ? (
+            {online ? (
+              <span className="online-tag">{L.online}</span>
+            ) : contact ? (
               <span className="verified-tag">
                 <IconLock size={12} strokeWidth={2.2} /> {K.sub}
               </span>
