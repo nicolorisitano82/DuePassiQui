@@ -44,6 +44,7 @@ import {
 } from './config'
 import { contactSeen, getContact, isContact, markContactSeen, setContact } from './contacts'
 import { subscribeVault, vaultKey, vaultPub } from './vault'
+import { Transfers, type FileEnd } from './transfer'
 import { deleteUploaded, downloadDecrypt, isAllowedBlobUrl, uploadEncrypted, type BlobRef, type Uploaded } from './blossom'
 import { areaOf, cellDistanceKm, cellOf, preciseFix, watchFix, type Fix } from './geo'
 import { compressPhoto, prepareGif, preparePhoto } from './image'
@@ -174,6 +175,8 @@ export type Msg =
       answers: Record<string, boolean> // chiave → accetta / non può
       delivery?: Delivery
     })
+  // File o cartella diretti tra i dispositivi (transfer.ts): id = id del trasferimento. end: come è finito.
+  | (Base & { from: From; kind: 'file'; name: string; size: number; mime: string; count?: number; end?: FileEnd; delivery?: Delivery })
   | (Base & { from: 'system'; kind: 'text'; text: string })
 
 export type ConvStatus = 'outgoing' | 'incoming' | 'active' | 'declined' | 'closed'
@@ -531,7 +534,7 @@ type GroupOutgoing = {
 const SHOP_PAYLOADS = new Set<string>(['req', 'msg', 'img', 'blob', 'loc', 'ack', 'got', 'bye', 'dec', 'typ', 'rx', 'seen', 'del', 'edit', 'dis'])
 
 /** Cosa passa tra contatti salvati: messaggi, foto, video, vocali, reazioni, conferme. */
-const CONTACT_PAYLOADS = new Set<string>(['msg', 'img', 'blob', 'ack', 'got', 'seen', 'typ', 'rx', 'del', 'edit', 'dis'])
+const CONTACT_PAYLOADS = new Set<string>(['msg', 'img', 'blob', 'ack', 'got', 'seen', 'typ', 'rx', 'del', 'edit', 'dis', 'ft-req', 'ft-acc', 'ft-sdp', 'ft-end'])
 /** I messaggi dei contatti si cercano sui relay fino a qualche giorno indietro (le buste NIP-17 hanno l'ora sfalsata fino a 2 giorni). */
 const CONTACT_LOOKBACK_S = 4 * 24 * 3600
 
@@ -601,6 +604,13 @@ class Session {
     (to, p) => this.send(to, p),
     () => this.stunServers,
   )
+
+  /** File e cartelle di qualsiasi dimensione, diretti tra i dispositivi. */
+  readonly transfers = new Transfers({
+    send: (to, p) => this.send(to, p),
+    stunList: () => this.stunServers,
+    onEnd: (x) => this.updateMsg(x.peer, x.fid, { end: x.phase as FileEnd }),
+  })
 
   /** Chiamate di gruppo (solo audio): ogni coppia di partecipanti collegata direttamente. */
   /** Silent disco nei gruppi (vedi disco.ts). */
@@ -1109,6 +1119,7 @@ class Session {
     if (this.state.mode === 'shop') return this.closeShop()
     this.calls.hangup()
     this.groupCalls.leave()
+    this.transfers.closeAll()
     const active = Object.values(this.state.convs).filter((c) => c.status === 'active')
     await Promise.race([
       Promise.allSettled([
@@ -1790,6 +1801,16 @@ class Session {
 
     if (!conv) return
 
+    // File: proposta nella chat, poi i dati vanno diretti tra i dispositivi.
+    if (p.t === 'ft-req' || p.t === 'ft-acc' || p.t === 'ft-sdp' || p.t === 'ft-end') {
+      if (conv.status !== 'active' || conv.group || conv.biz || conv.secret) return
+      const x = this.transfers.onPayload(from, p)
+      if (x) {
+        this.pushMsg(from, { id: x.fid, at, from: 'them', kind: 'file', name: x.name, size: x.size, mime: x.mime, ...(x.count ? { count: x.count } : {}) })
+      }
+      return
+    }
+
     // Chiamate: solo nelle chat attive. Audio e video poi vanno diretti tra i telefoni.
     if (p.t === 'call' || p.t === 'call-ans' || p.t === 'call-end' || p.t === 'call-scr') {
       if (conv.status !== 'active') return
@@ -1815,6 +1836,7 @@ class Session {
         this.endSecretsWith(from, false)
         this.cancelOutbox(from)
         this.calls.endWith(from)
+        this.transfers.endWith(from)
         this.dropApproach(from)
         this.updateConv(from, { status: 'closed' })
         this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: tr().sys.closedByPeer })
@@ -2068,6 +2090,15 @@ class Session {
    * Foto o video, normali o a tempo. Cifrati su Blossom; per le foto, se nessun server risponde,
    * versione compressa dentro il messaggio. Lancia un errore se il file non è accettabile.
    */
+  /** File o cartella di qualsiasi dimensione: proposta in chat, poi diretti tra i dispositivi. */
+  sendFiles(pubkey: string, files: File[]) {
+    const c = this.state.convs[pubkey]
+    if (!c || c.status !== 'active' || c.group || c.biz || c.secret || this.state.mode === 'shop') return
+    const x = this.transfers.offer(pubkey, files)
+    if (!x) return
+    this.pushMsg(pubkey, { id: x.fid, at: Date.now(), from: 'me', kind: 'file', name: x.name, size: x.size, mime: x.mime, ...(x.count ? { count: x.count } : {}) })
+  }
+
   async sendMedia(pubkey: string, file: File, ttl?: ViewTimer) {
     if (this.state.convs[pubkey]?.status !== 'active' || !this.sk) return
     const sk = this.sk
@@ -2265,6 +2296,7 @@ class Session {
     this.endSecretsWith(pubkey, true)
     this.cancelOutbox(pubkey)
     this.calls.endWith(pubkey)
+    this.transfers.endWith(pubkey)
     if (this.state.approach[pubkey]) this.stopApproach(pubkey)
     if (c.status === 'active' && !c.contact) void this.send(pubkey, { t: 'bye' })
     const convs = { ...this.state.convs }

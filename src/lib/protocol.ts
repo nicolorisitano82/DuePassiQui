@@ -179,6 +179,8 @@ const isTimer = (x: unknown): x is ViewTimer => (VIEW_TIMERS as readonly unknown
  * `mid`: id del messaggio scelto da chi invia. Serve per la conferma di ricezione (`ack`)
  * e per scartare i doppioni quando un messaggio viene reinviato.
  */
+export type FileEndReason = 'decline' | 'cancel' | 'failed' | 'done'
+const FILE_END: FileEndReason[] = ['decline', 'cancel', 'failed', 'done']
 export type Payload =
   | { t: 'req'; n: string; d: string; tags: string[]; text: string; ib: string[]; inv?: string } // richiesta di dialogo (ib: dove ricevo; inv: codice del mio invito personale)
   | { t: 'acc' } // accettata
@@ -231,6 +233,12 @@ export type Payload =
   | { t: 'call-ans'; cid: string; sdp: string } // risposta
   | { t: 'call-end'; cid: string; reason: CallEndReason } // fine, rifiuto, occupato, errore
   | { t: 'call-scr'; cid: string; on: boolean } // condivisione schermo iniziata / finita
+  // File di qualsiasi dimensione, diretti tra i telefoni (vedi transfer.ts): proposta, accettazione,
+  // connessioni (più in parallelo, un SDP ciascuna), fine.
+  | { t: 'ft-req'; fid: string; name: string; size: number; mime: string; n?: number } // n: cartella con n file (l'elenco passa sul canale diretto)
+  | { t: 'ft-acc'; fid: string }
+  | { t: 'ft-sdp'; fid: string; offer: boolean; stun: boolean; sdps: string[] }
+  | { t: 'ft-end'; fid: string; reason: FileEndReason }
   // Chat segreta (vedi secret.ts): proposta, risposta, fine; poi i messaggi cifrati una seconda volta.
   | { t: 'sx-req'; sid: string; ec: string; rsa: string }
   | { t: 'sx-acc'; sid: string; ec: string; ct: string }
@@ -503,6 +511,22 @@ export function decodePayload(content: string): Payload | null {
       return { t: 'call-end', cid: c.cid, reason: c.reason as CallEndReason }
     case 'call-scr':
       return isMid(c.cid) && typeof c.on === 'boolean' ? { t: 'call-scr', cid: c.cid, on: c.on } : null
+    case 'ft-req':
+      if (!isMid(c.fid) || typeof c.name !== 'string' || !Number.isSafeInteger(c.size) || (c.size as number) < 0) return null
+      return {
+        t: 'ft-req', fid: c.fid, name: cleanFileName(c.name) ?? 'file', size: c.size as number,
+        mime: typeof c.mime === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(c.mime) && c.mime.length <= 100 ? c.mime : 'application/octet-stream',
+        ...(Number.isSafeInteger(c.n) && (c.n as number) > 0 ? { n: c.n as number } : {}),
+      }
+    case 'ft-acc':
+      return isMid(c.fid) ? { t: 'ft-acc', fid: c.fid } : null
+    case 'ft-sdp': {
+      const sdps = Array.isArray(c.sdps) ? c.sdps : []
+      if (!isMid(c.fid) || typeof c.offer !== 'boolean' || typeof c.stun !== 'boolean' || !sdps.length || sdps.length > 8 || !sdps.every(isSdp)) return null
+      return { t: 'ft-sdp', fid: c.fid, offer: c.offer, stun: c.stun, sdps: sdps as string[] }
+    }
+    case 'ft-end':
+      return isMid(c.fid) && FILE_END.includes(c.reason as FileEndReason) ? { t: 'ft-end', fid: c.fid, reason: c.reason as FileEndReason } : null
     case 'g-inv':
     case 'g-mem': {
       if (!isHex64(c.gid) || !isGroupName(c.name) || !isHex64(c.admin)) return null

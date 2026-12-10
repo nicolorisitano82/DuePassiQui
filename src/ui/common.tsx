@@ -133,6 +133,7 @@ export function msgPreview(m: Msg | undefined): string {
   if (m.kind === 'loc') return c.location
   if (m.kind === 'meet') return tr().meet.preview(m.place)
   if (m.kind === 'menu') return `📋 ${m.cat.title}`
+  if (m.kind === 'file') return `${m.count ? '📁' : '📎'} ${m.name}`
   if (m.media === 'audio') return c.voice
   if (m.media === 'pdf') return `📄 ${m.name ?? c.pdf}`
   const what = m.gif ? 'GIF' : m.media === 'video' ? c.video : c.photo

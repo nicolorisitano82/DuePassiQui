@@ -142,6 +142,8 @@ function preview(c: Conv, m: Msg | undefined): string {
           ? T.meet.preview(m.place)
           : m.kind === 'menu'
             ? `📋 ${m.cat.title}`
+          : m.kind === 'file'
+            ? `${m.count ? '📁' : '📎'} ${m.name}`
           : m.media === 'audio'
             ? T.common.voice
           : m.media === 'pdf'

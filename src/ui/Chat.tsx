@@ -25,6 +25,7 @@ import { setFollow, useFollowed } from '../lib/follow'
 import { offerActive, offerUntil } from '../lib/biz'
 import { useContacts } from '../lib/contacts'
 import { useVault } from '../lib/vault'
+import { FileBody, canPickFolder } from './FileXfer'
 
 type MediaMsg = Extract<Msg, { kind: 'media' }>
 
@@ -66,6 +67,8 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   useSyncExternalStore(session.groupCalls.subscribe, session.groupCalls.getRev)
   const endRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const anyRef = useRef<HTMLInputElement>(null)
+  const dirRef = useRef<HTMLInputElement>(null)
   useTick(15000)
   const followed = useFollowed()
   const contacts = useContacts()
@@ -90,6 +93,8 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
   // Chat con un'attività, o io sono l'attività (modalità negozio): niente funzioni da persona a persona.
   const shopMode = st.mode === 'shop'
   const plain = !group && !secret && !biz && !contact && !shopMode
+  // File e cartelle di qualsiasi dimensione: con una persona (anche un contatto lontano).
+  const filesOk = plain || !!contact
   const live = st.biz[pubkey]
   const offer = live && offerActive(live) ? live.offer : undefined
   const S = t.secret
@@ -471,10 +476,23 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
       {active && attach === 'menu' && (
         <div className="sheet">
           <div className="pick-list">
-            <button className="pick" onClick={shareLoc}>
-              <IconPin size={18} /> {t.meet.sendLocation}
-            </button>
-            {!secret && (
+            {filesOk && (
+              <button className="pick" onClick={() => (setAttach(null), anyRef.current?.click())}>
+                📄 {t.files.sendFile}
+              </button>
+            )}
+            {filesOk && canPickFolder() && (
+              <button className="pick" onClick={() => (setAttach(null), dirRef.current?.click())}>
+                📁 {t.files.sendFolder}
+              </button>
+            )}
+            {filesOk && <p className="muted small">{t.files.hint}</p>}
+            {!contact && (
+              <button className="pick" onClick={shareLoc}>
+                <IconPin size={18} /> {t.meet.sendLocation}
+              </button>
+            )}
+            {!secret && !contact && (
               <button className="pick" onClick={() => setAttach('meet')}>
                 <IconClock size={18} /> {t.meet.propose}
               </button>
@@ -509,16 +527,40 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
 
       {active ? (
         <form className="composer" onSubmit={submit}>
-          {!contact && (
-            <button
-              type="button"
-              className="icon"
-              onClick={() => (setPicked(null), setGifOpen(false), setAttach((a) => (a ? null : 'menu')))}
-              title={t.meet.title}
-              aria-label={t.meet.title}
-            >
-              <IconPin />
-            </button>
+          <button
+            type="button"
+            className="icon"
+            onClick={() => (setPicked(null), setGifOpen(false), setAttach((a) => (a ? null : 'menu')))}
+            title={t.meet.title}
+            aria-label={t.meet.title}
+          >
+            <IconPin />
+          </button>
+          {filesOk && (
+            <>
+              <input
+                ref={anyRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const fs = [...(e.target.files ?? [])]
+                  e.target.value = ''
+                  if (fs.length) session.sendFiles(pubkey, fs)
+                }}
+              />
+              <input
+                ref={dirRef}
+                type="file"
+                hidden
+                {...{ webkitdirectory: '' }}
+                onChange={(e) => {
+                  const fs = [...(e.target.files ?? [])]
+                  e.target.value = ''
+                  if (fs.length) session.sendFiles(pubkey, fs)
+                }}
+              />
+            </>
           )}
           <button
             type="button"
@@ -890,6 +932,7 @@ function Bubble({ m, pubkey, onOpen, onReply, onEdit, author, canReact, picking,
       {m.kind === 'loc' && <LocBody m={m} />}
       {m.kind === 'meet' && <MeetBody m={m} pubkey={pubkey} />}
       {m.kind === 'menu' && <CatalogBody m={m} />}
+      {m.kind === 'file' && <FileBody m={m} />}
       {m.kind === 'media' && m.media === 'audio' && <VoiceBody m={m} />}
       {m.kind === 'media' && m.media === 'pdf' && <PdfBody m={m} />}
       {m.kind === 'media' && m.media !== 'audio' && m.media !== 'pdf' && (m.ttl ? <TimedBody m={m} onOpen={() => onOpen(m.id)} /> : <MediaBody m={m} hold={hold && m.from === 'them'} />)}
