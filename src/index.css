@@ -1550,6 +1550,24 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 .applock { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
 .applock .row { display: flex; gap: 12px; align-items: center; }
 
+/* Profilo salvato (cassaforte cifrata sui relay) */
+.vault { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.vault .row { display: flex; gap: 12px; align-items: center; }
+.vault .row.wrap { flex-wrap: wrap; gap: 8px; }
+.vault textarea { width: 100%; margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; }
+.vault-restore { display: flex; flex-direction: column; gap: 8px; }
+.vault-restore[open] > *:not(summary) { margin-top: 8px; }
+.vault-restore summary { cursor: pointer; font-size: 14px; color: var(--text-2); }
+.vault-words {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 4px 0; padding: 0; list-style: none;
+  counter-reset: w; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px;
+}
+.vault-words li { counter-increment: w; padding: 6px 8px; border-radius: 8px; background: var(--surface-2); user-select: text; }
+.vault-words li::before { content: counter(w) '. '; color: var(--text-3); }
+.vault-pending { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 10px; background: var(--surface-2); }
+.vault-err { color: var(--danger, #ff453a); margin: 0; }
+.link.danger { color: var(--danger, #ff453a); }
+
 /* Pillola di stato toccabile nell'app installata: "risveglia" connessioni e lista */
 .pill-btn-wake { border: 0; font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .pill-btn-wake.waking { opacity: 0.7; }

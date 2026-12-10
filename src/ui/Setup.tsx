@@ -9,6 +9,7 @@ import { AdBanner } from './site'
 import { acceptTerms, termsAccepted } from '../lib/terms'
 import { openTour } from './Tour'
 import { ShopCard, ShopSetup } from './Shop'
+import { VaultSettings } from './Vault'
 
 export function Setup() {
   const st = useSession()
@@ -147,6 +148,10 @@ export function Setup() {
         <button className="pill-btn tour-again" onClick={openTour}>
           {t.tour.again}
         </button>
+      </section>
+
+      <section className="card">
+        <VaultSettings />
       </section>
 
       <ShopCard onOpen={() => setShop(true)} />

@@ -5,6 +5,7 @@ import './index.css'
 import App from './App.tsx'
 import { Guard } from './ui/Guard'
 import { initSite } from './ui/site'
+import { startVaultSync } from './lib/vault'
 import { tr } from './i18n'
 import { startNotifications } from './lib/notify'
 import { GuardPage } from './ui/GuardPage'
@@ -28,6 +29,7 @@ const guard = parseGuardHash(location.hash)
 if (!guard) {
   // Configurazione del sito (config.json): banner e consenso cookie.
   initSite()
+  startVaultSync()
   // Notifiche locali (se attivate nel Profilo): solo con l'app in background.
   startNotifications()
 }
