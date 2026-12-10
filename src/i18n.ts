@@ -904,6 +904,9 @@ const it = {
     noSpace: 'Non c’è abbastanza spazio su questo dispositivo.',
     tooBig: 'Questo browser non può ricevere file così grandi: prova con Chrome, Firefox o Safari aggiornati.',
     leaveWarn: 'C’è un trasferimento in corso: chiudendo si interrompe.',
+    noFolderHere: (n: string) => `Ti è arrivata la cartella “${n}”, ma su questo dispositivo non si possono ricevere cartelle: rifiutata. Ricevila da un computer.`,
+    folderNo: (n: string) => `${n} è su un telefono: non può ricevere cartelle`,
+    folderUnknown: 'Le cartelle si possono inviare solo a chi usa un computer',
   },
   meet: {
     title: 'Ci vediamo qui',
@@ -2057,6 +2060,9 @@ const en: Dict = {
     noSpace: 'Not enough space on this device.',
     tooBig: 'This browser cannot receive files this big: try an up-to-date Chrome, Firefox or Safari.',
     leaveWarn: 'A transfer is in progress: closing will stop it.',
+    noFolderHere: (n: string) => `The folder “${n}” arrived, but this device cannot receive folders: declined. Receive it on a computer.`,
+    folderNo: (n: string) => `${n} is on a phone: they cannot receive folders`,
+    folderUnknown: 'Folders can only be sent to someone on a computer',
   },
   meet: {
     title: "Let's meet here",

@@ -898,6 +898,12 @@ export class Transfers {
   }
 }
 
+/**
+ * Questo dispositivo può ricevere una cartella intera: serve poter scegliere dove scriverla
+ * (computer con Chrome/Edge). Sui telefoni no: chi invia lo sa (messaggio 'cap') e non la propone.
+ */
+export const canReceiveFolder = () => typeof window !== 'undefined' && !!(window as unknown as Pickers).showDirectoryPicker
+
 export const isOver = (p: FilePhase) => p === 'done' || p === 'failed' || p === 'declined' || p === 'cancelled'
 
 /** 1,2 GB · 350 MB · 12 KB */

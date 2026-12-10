@@ -239,6 +239,7 @@ export type Payload =
   | { t: 'ft-acc'; fid: string }
   | { t: 'ft-sdp'; fid: string; offer: boolean; stun: boolean; sdps: string[] }
   | { t: 'ft-end'; fid: string; reason: FileEndReason }
+  | { t: 'cap'; dir: boolean } // cosa sa fare il mio dispositivo (dir: ricevere cartelle intere)
   // Chat segreta (vedi secret.ts): proposta, risposta, fine; poi i messaggi cifrati una seconda volta.
   | { t: 'sx-req'; sid: string; ec: string; rsa: string }
   | { t: 'sx-acc'; sid: string; ec: string; ct: string }
@@ -520,6 +521,8 @@ export function decodePayload(content: string): Payload | null {
       }
     case 'ft-acc':
       return isMid(c.fid) ? { t: 'ft-acc', fid: c.fid } : null
+    case 'cap':
+      return typeof c.dir === 'boolean' ? { t: 'cap', dir: c.dir } : null
     case 'ft-sdp': {
       const sdps = Array.isArray(c.sdps) ? c.sdps : []
       if (!isMid(c.fid) || typeof c.offer !== 'boolean' || typeof c.stun !== 'boolean' || !sdps.length || sdps.length > 8 || !sdps.every(isSdp)) return null

@@ -482,9 +482,14 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
               </button>
             )}
             {filesOk && canPickFolder() && (
-              <button className="pick" onClick={() => (setAttach(null), dirRef.current?.click())}>
-                📁 {t.files.sendFolder}
-              </button>
+              <>
+                <button className="pick" disabled={!conv.caps?.dir} onClick={() => (setAttach(null), dirRef.current?.click())}>
+                  📁 {t.files.sendFolder}
+                </button>
+                {!conv.caps?.dir && (
+                  <p className="muted small pick-note">{conv.caps ? t.files.folderNo(conv.profile.nick) : t.files.folderUnknown}</p>
+                )}
+              </>
             )}
             {filesOk && <p className="muted small">{t.files.hint}</p>}
             {!contact && (

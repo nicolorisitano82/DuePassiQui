@@ -44,7 +44,7 @@ import {
 } from './config'
 import { contactSeen, getContact, isContact, markContactSeen, setContact } from './contacts'
 import { subscribeVault, vaultKey, vaultPub } from './vault'
-import { Transfers, type FileEnd } from './transfer'
+import { Transfers, canReceiveFolder, type FileEnd } from './transfer'
 import { deleteUploaded, downloadDecrypt, isAllowedBlobUrl, uploadEncrypted, type BlobRef, type Uploaded } from './blossom'
 import { areaOf, cellDistanceKm, cellOf, preciseFix, watchFix, type Fix } from './geo'
 import { compressPhoto, prepareGif, preparePhoto } from './image'
@@ -225,6 +225,8 @@ export type Conv = {
   card?: { pk: string; n: string }
   /** Le ho lasciato il mio biglietto. */
   cardSent?: boolean
+  /** Cosa sa fare il dispositivo dell'altra persona (dir: ricevere cartelle intere). */
+  caps?: { dir: boolean }
   status: ConvStatus
   profile: Profile
   messages: Msg[]
@@ -534,7 +536,7 @@ type GroupOutgoing = {
 const SHOP_PAYLOADS = new Set<string>(['req', 'msg', 'img', 'blob', 'loc', 'ack', 'got', 'bye', 'dec', 'typ', 'rx', 'seen', 'del', 'edit', 'dis'])
 
 /** Cosa passa tra contatti salvati: messaggi, foto, video, vocali, reazioni, conferme. */
-const CONTACT_PAYLOADS = new Set<string>(['msg', 'img', 'blob', 'ack', 'got', 'seen', 'typ', 'rx', 'del', 'edit', 'dis', 'ft-req', 'ft-acc', 'ft-sdp', 'ft-end'])
+const CONTACT_PAYLOADS = new Set<string>(['msg', 'img', 'blob', 'ack', 'got', 'seen', 'typ', 'rx', 'del', 'edit', 'dis', 'cap', 'ft-req', 'ft-acc', 'ft-sdp', 'ft-end'])
 /** I messaggi dei contatti si cercano sui relay fino a qualche giorno indietro (le buste NIP-17 hanno l'ora sfalsata fino a 2 giorni). */
 const CONTACT_LOOKBACK_S = 4 * 24 * 3600
 
@@ -1804,6 +1806,12 @@ class Session {
     // File: proposta nella chat, poi i dati vanno diretti tra i dispositivi.
     if (p.t === 'ft-req' || p.t === 'ft-acc' || p.t === 'ft-sdp' || p.t === 'ft-end') {
       if (conv.status !== 'active' || conv.group || conv.biz || conv.secret) return
+      // Cartella su un dispositivo che non può salvarla (telefono): si rifiuta da soli.
+      if (p.t === 'ft-req' && p.n && !canReceiveFolder()) {
+        void this.send(from, { t: 'ft-end', fid: p.fid, reason: 'decline' })
+        this.pushMsg(from, { id: localId(), at, from: 'system', kind: 'text', text: tr().files.noFolderHere(p.name) })
+        return
+      }
       const x = this.transfers.onPayload(from, p)
       if (x) {
         this.pushMsg(from, { id: x.fid, at, from: 'them', kind: 'file', name: x.name, size: x.size, mime: x.mime, ...(x.count ? { count: x.count } : {}) })
@@ -1892,6 +1900,9 @@ class Session {
         return
       case 'card':
         if (conv.status === 'active') this.onCard(from, p.pk, p.n)
+        return
+      case 'cap':
+        if (conv.status === 'active' && conv.caps?.dir !== p.dir) this.updateConv(from, { caps: { dir: p.dir } })
         return
       case 'safe':
       case 'safe-u':
@@ -2094,6 +2105,11 @@ class Session {
   sendFiles(pubkey: string, files: File[]) {
     const c = this.state.convs[pubkey]
     if (!c || c.status !== 'active' || c.group || c.biz || c.secret || this.state.mode === 'shop') return
+    const folder = files.some((f) => f.webkitRelativePath)
+    // Più file scelti insieme: uno per messaggio (si ricevono anche su telefono).
+    if (!folder && files.length > 1) return files.forEach((f) => this.sendFiles(pubkey, [f]))
+    // Una cartella solo a chi può salvarla (computer): sul telefono verrebbe rifiutata.
+    if (folder && !c.caps?.dir) return
     const x = this.transfers.offer(pubkey, files)
     if (!x) return
     this.pushMsg(pubkey, { id: x.fid, at: Date.now(), from: 'me', kind: 'file', name: x.name, size: x.size, mime: x.mime, ...(x.count ? { count: x.count } : {}) })
@@ -2180,7 +2196,12 @@ class Session {
 
   // --- stato conversazioni ---
   private setConv(c: Conv) {
+    const was = this.state.convs[c.pubkey]?.status
     this.set({ convs: { ...this.state.convs, [c.pubkey]: c } })
+    // Chat appena attiva: dico all'altra persona cosa sa fare il mio dispositivo (es. ricevere cartelle).
+    if (c.status === 'active' && was !== 'active' && !c.group && !c.biz && !c.secret && this.state.mode !== 'shop') {
+      queueMicrotask(() => void this.send(c.pubkey, { t: 'cap', dir: canReceiveFolder() }))
+    }
   }
   private updateConv(pubkey: string, patch: Partial<Conv>) {
     const c = this.state.convs[pubkey]

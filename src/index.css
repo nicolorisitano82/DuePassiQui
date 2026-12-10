@@ -1597,3 +1597,4 @@ html.has-safe-bar .chat-body { padding-top: 96px; }
 .file-list li .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bubble.me .file-bar { background: rgba(255, 255, 255, 0.3); }
 .bubble.me .file-bar span { background: #fff; }
+.pick-note { margin: -4px 0 4px 14px; }
