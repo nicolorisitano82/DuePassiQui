@@ -126,7 +126,6 @@ export const INBOX_POOL = DEV_RELAY ? [DEV_RELAY] : [
   'wss://relay.angor.io',
   'wss://relay.coinos.io',
   'wss://relay.nos.social',
-  'wss://auth.nostr1.com',
 ]
 
 // ---------- Consegna messaggi ----------

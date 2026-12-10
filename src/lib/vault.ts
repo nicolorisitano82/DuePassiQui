@@ -167,7 +167,9 @@ const dTag = (pk: string) => bytesToHex(sha256(new TextEncoder().encode(`duepass
 
 let pool: SimplePool | null = null
 const getPool = () => (pool ??= new SimplePool({ enablePing: true, enableReconnect: true }))
-const vaultRelays = () => INBOX_POOL
+/** relay.nos.social rifiuta il kind 30078 ("kind not allowed", verificato 2026-12): si salta. */
+const NO_APP_DATA = new Set(['wss://relay.nos.social'])
+const vaultRelays = () => INBOX_POOL.filter((u) => !NO_APP_DATA.has(u))
 
 async function fetchRemote(sk: Uint8Array): Promise<{ ev: Event; data: Snapshot } | null> {
   const pk = getPublicKey(sk)
