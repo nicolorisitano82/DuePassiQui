@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@noble/hashes": "^2.0.1",
+    "@scure/bip39": "^2.0.1",
     "ngeohash": "^0.6.4",
     "nostr-tools": "^2.26.1",
     "qrcode-generator": "^1.4.4",

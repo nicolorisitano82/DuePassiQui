@@ -3,6 +3,7 @@ import { SimplePool } from 'nostr-tools/pool'
 import { finalizeEvent, getPublicKey, type Event } from 'nostr-tools/pure'
 import * as nip44 from 'nostr-tools/nip44'
 import { generateSeedWords, privateKeyFromSeedWords, validateWords } from 'nostr-tools/nip06'
+import { mnemonicToSeedSync } from '@scure/bip39'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
@@ -16,8 +17,13 @@ import { INBOX_POOL } from './config'
  * - La chiave nasce da 12 parole (standard Nostr NIP-06) oppure dalla passkey del dispositivo
  *   (estensione PRF di WebAuthn), che il sistema sincronizza tra i propri dispositivi.
  * - Profilo, distanza, relay aggiunti, identità con reputazione, blocchi, filtri e attività
- *   seguite vengono cifrati per sé stessi (NIP-44) e pubblicati come un unico evento
- *   sostituibile (kind 30078, NIP-78) sui relay delle chat. I relay vedono solo un blob.
+ *   seguite vengono cifrati e pubblicati come un unico evento sostituibile (kind 30078, NIP-78)
+ *   sui relay delle chat. I relay vedono solo un blob.
+ * - Resistente ai computer quantistici: dallo stesso seme (12 parole o passkey) nascono due
+ *   chiavi indipendenti. Quella secp256k1 serve solo a firmare l'evento; i dati sono cifrati
+ *   con una chiave simmetrica a 256 bit (ChaCha20 + HMAC-SHA256, il formato NIP-44 v2) mai
+ *   pubblicata né ricavabile dalla prima. Chi un giorno rompesse la curva ellittica con
+ *   l'algoritmo di Shor potrebbe solo firmare a nome della cassaforte, non leggerla.
  * - Su un altro dispositivo: stesse parole o stessa passkey → stessa chiave → si scarica e si
  *   decifra tutto.
  * - Due dispositivi: prima di sovrascrivere si guarda se sui relay c'è una versione più nuova
@@ -34,7 +40,7 @@ const QUERY_MS = 6_000
 const SYNCED = ['duepassiqui.prefs', 'duepassiqui.identity', 'duepassiqui.blockmem', 'duepassiqui.trust', 'duepassiqui.follow', 'duepassiqui.contacts', 'duepassiqui.online'] as const
 
 export type VaultMethod = 'phrase' | 'passkey'
-type Local = { sk: string; method: VaultMethod; words?: string; cred?: string; lastSync: number; hash: string; relays: number }
+type Local = { sk: string; ek: string; method: VaultMethod; words?: string; cred?: string; lastSync: number; hash: string; relays: number }
 
 export type VaultState = {
   on: boolean
@@ -56,15 +62,23 @@ class VaultFail extends Error {
   }
 }
 
+/** sk: firma (secp256k1, pubblica). ek: cifratura (simmetrica, mai pubblicata). Stesso seme, indipendenti. */
+type Keys = { sk: Uint8Array; ek: Uint8Array }
+const EK_INFO = new TextEncoder().encode('duepassiqui vault enc v2')
+const keysOf = (l: Local): Keys => ({ sk: hexToBytes(l.sk), ek: hexToBytes(l.ek) })
+const keysHex = (k: Keys) => ({ sk: bytesToHex(k.sk), ek: bytesToHex(k.ek) })
+
 // ---------- stato locale ----------
 
 function readLocal(): Local | null {
   try {
     const x = JSON.parse(localStorage.getItem(LOCAL_KEY) ?? 'null') as Partial<Local> | null
-    if (!x || typeof x.sk !== 'string' || !/^[0-9a-f]{64}$/.test(x.sk)) return null
+    const hex = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
+    if (!x || !hex(x.sk) || !hex(x.ek)) return null
     if (x.method !== 'phrase' && x.method !== 'passkey') return null
     return {
       sk: x.sk,
+      ek: x.ek,
       method: x.method,
       words: typeof x.words === 'string' ? x.words : undefined,
       cred: typeof x.cred === 'string' ? x.cred : undefined,
@@ -171,23 +185,24 @@ const getPool = () => (pool ??= new SimplePool({ enablePing: true, enableReconne
 const NO_APP_DATA = new Set(['wss://relay.nos.social'])
 const vaultRelays = () => INBOX_POOL.filter((u) => !NO_APP_DATA.has(u))
 
-async function fetchRemote(sk: Uint8Array): Promise<{ ev: Event; data: Snapshot } | null> {
+async function fetchRemote({ sk, ek }: Keys): Promise<{ ev: Event; data: Snapshot } | null> {
   const pk = getPublicKey(sk)
   const evs = await getPool().querySync(vaultRelays(), { kinds: [KIND_VAULT], authors: [pk], '#d': [dTag(pk)] }, { maxWait: QUERY_MS })
   const ev = evs.filter((e) => e.pubkey === pk).sort((a, b) => b.created_at - a.created_at)[0]
   if (!ev) return null
   if (!ev.content) return { ev, data: {} } // versione cancellata
   try {
-    const data = JSON.parse(nip44.decrypt(ev.content, nip44.getConversationKey(sk, pk))) as { v?: number; d?: Snapshot }
+    // Chiave simmetrica al posto della chiave di conversazione ECDH: niente curva ellittica.
+    const data = JSON.parse(nip44.decrypt(ev.content, ek)) as { v?: number; d?: Snapshot }
     return { ev, data: data.d && typeof data.d === 'object' ? data.d : {} }
   } catch {
     throw new VaultFail('decrypt')
   }
 }
 
-async function publish(sk: Uint8Array, data: Snapshot | null, createdAt: number): Promise<number> {
+async function publish({ sk, ek }: Keys, data: Snapshot | null, createdAt: number): Promise<number> {
   const pk = getPublicKey(sk)
-  const content = data ? nip44.encrypt(JSON.stringify({ v: 1, d: data }), nip44.getConversationKey(sk, pk)) : ''
+  const content = data ? nip44.encrypt(JSON.stringify({ v: 2, d: data }), ek) : ''
   const ev = finalizeEvent({ kind: KIND_VAULT, created_at: createdAt, tags: [['d', dTag(pk)]], content }, sk)
   const res = await Promise.allSettled(getPool().publish(vaultRelays(), ev))
   const ok = res.filter((r) => r.status === 'fulfilled').length
@@ -203,10 +218,11 @@ const nextStamp = (after: number) => Math.max(Math.floor(Date.now() / 1000), aft
 export const newWords = () => generateSeedWords()
 const normWords = (w: string) => w.trim().toLowerCase().split(/\s+/).join(' ')
 
-function skFromWords(words: string): Uint8Array {
+function keysFromWords(words: string): Keys {
   const w = normWords(words)
   if (!validateWords(w)) throw new VaultFail('badWords')
-  return privateKeyFromSeedWords(w)
+  // Firma: percorso NIP-06 standard. Cifratura: HKDF dal seme BIP-39 (non dalla chiave di firma).
+  return { sk: privateKeyFromSeedWords(w), ek: hkdf(sha256, mnemonicToSeedSync(w), salt(), EK_INFO, 32) }
 }
 
 // ---------- chiave: passkey (WebAuthn PRF) ----------
@@ -218,9 +234,12 @@ const b64u = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b)))
 const unb64u = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
 const salt = () => new TextEncoder().encode(PRF_SALT)
 
-function skFromPrf(out: BufferSource): Uint8Array {
+function keysFromPrf(out: BufferSource): Keys {
   const bytes = out instanceof ArrayBuffer ? new Uint8Array(out) : new Uint8Array(out.buffer, out.byteOffset, out.byteLength)
-  return hkdf(sha256, bytes, salt(), new TextEncoder().encode('duepassiqui vault key'), 32)
+  return {
+    sk: hkdf(sha256, bytes, salt(), new TextEncoder().encode('duepassiqui vault key'), 32),
+    ek: hkdf(sha256, bytes, salt(), EK_INFO, 32),
+  }
 }
 
 function webauthnFail(e: unknown): never {
@@ -229,7 +248,7 @@ function webauthnFail(e: unknown): never {
   throw new VaultFail(name === 'NotAllowedError' || name === 'AbortError' ? 'cancelled' : 'noPasskey')
 }
 
-async function prfGet(cred?: string): Promise<{ sk: Uint8Array; cred: string }> {
+async function prfGet(cred?: string): Promise<{ keys: Keys; cred: string }> {
   try {
     const got = (await navigator.credentials.get({
       publicKey: {
@@ -243,13 +262,13 @@ async function prfGet(cred?: string): Promise<{ sk: Uint8Array; cred: string }> 
     if (!got) throw new VaultFail('cancelled')
     const first = got.getClientExtensionResults().prf?.results?.first
     if (!first) throw new VaultFail('noPrf')
-    return { sk: skFromPrf(first), cred: b64u(got.rawId) }
+    return { keys: keysFromPrf(first), cred: b64u(got.rawId) }
   } catch (e) {
     webauthnFail(e)
   }
 }
 
-async function prfCreate(): Promise<{ sk: Uint8Array; cred: string }> {
+async function prfCreate(): Promise<{ keys: Keys; cred: string }> {
   let created: PublicKeyCredential | null
   try {
     created = (await navigator.credentials.create({
@@ -271,7 +290,7 @@ async function prfCreate(): Promise<{ sk: Uint8Array; cred: string }> {
   if (!created) throw new VaultFail('cancelled')
   const prf = created.getClientExtensionResults().prf
   const cred = b64u(created.rawId)
-  if (prf?.results?.first) return { sk: skFromPrf(prf.results.first), cred }
+  if (prf?.results?.first) return { keys: keysFromPrf(prf.results.first), cred }
   if (prf?.enabled === false) throw new VaultFail('noPrf')
   // Alcuni sistemi danno il segreto solo in fase di accesso: si chiede subito.
   return prfGet(cred)
@@ -292,50 +311,50 @@ async function run<T>(f: () => Promise<T>): Promise<T | null> {
 }
 
 /** Primo salvataggio con una chiave nuova. Se la chiave ha già dati sui relay, non li sovrascrive. */
-async function start(sk: Uint8Array, method: VaultMethod, extra: { words?: string; cred?: string }) {
-  const remote = await fetchRemote(sk)
+async function start(k: Keys, method: VaultMethod, extra: { words?: string; cred?: string }) {
+  const remote = await fetchRemote(k)
   if (remote && remote.ev.content) {
     // Stessa passkey/parole di un profilo già salvato: si ripristina invece di sovrascrivere.
-    adopt(sk, method, extra, remote)
+    adopt(k, method, extra, remote)
     return
   }
   const data = snapshot()
   const at = nextStamp(remote?.ev.created_at ?? 0)
-  const relays = await publish(sk, data, at)
-  saveLocal({ sk: bytesToHex(sk), method, ...extra, lastSync: at, hash: hashOf(data), relays })
+  const relays = await publish(k, data, at)
+  saveLocal({ ...keysHex(k), method, ...extra, lastSync: at, hash: hashOf(data), relays })
 }
 
-function adopt(sk: Uint8Array, method: VaultMethod, extra: { words?: string; cred?: string }, remote: { ev: Event; data: Snapshot }) {
+function adopt(k: Keys, method: VaultMethod, extra: { words?: string; cred?: string }, remote: { ev: Event; data: Snapshot }) {
   applySnapshot(remote.data)
-  saveLocal({ sk: bytesToHex(sk), method, ...extra, lastSync: remote.ev.created_at, hash: hashOf(snapshot()), relays: 0 })
+  saveLocal({ ...keysHex(k), method, ...extra, lastSync: remote.ev.created_at, hash: hashOf(snapshot()), relays: 0 })
   location.reload()
 }
 
 /** Salva con 12 parole già mostrate all'utente. */
 export const createWithWords = (words: string) =>
-  run(async () => start(skFromWords(words), 'phrase', { words: normWords(words) }))
+  run(async () => start(keysFromWords(words), 'phrase', { words: normWords(words) }))
 
 export const createWithPasskey = () =>
   run(async () => {
     if (!passkeySupported()) throw new VaultFail('noPasskey')
-    const { sk, cred } = await prfCreate()
-    await start(sk, 'passkey', { cred })
+    const { keys, cred } = await prfCreate()
+    await start(keys, 'passkey', { cred })
   })
 
-async function restore(sk: Uint8Array, method: VaultMethod, extra: { words?: string; cred?: string }) {
-  const remote = await fetchRemote(sk)
+async function restore(k: Keys, method: VaultMethod, extra: { words?: string; cred?: string }) {
+  const remote = await fetchRemote(k)
   if (!remote || !remote.ev.content) throw new VaultFail('notFound')
-  adopt(sk, method, extra, remote)
+  adopt(k, method, extra, remote)
 }
 
 export const restoreWithWords = (words: string) =>
-  run(async () => restore(skFromWords(words), 'phrase', { words: normWords(words) }))
+  run(async () => restore(keysFromWords(words), 'phrase', { words: normWords(words) }))
 
 export const restoreWithPasskey = () =>
   run(async () => {
     if (!passkeySupported()) throw new VaultFail('noPasskey')
-    const { sk, cred } = await prfGet()
-    await restore(sk, 'passkey', { cred })
+    const { keys, cred } = await prfGet()
+    await restore(keys, 'passkey', { cred })
   })
 
 let syncing = false
@@ -349,8 +368,8 @@ export async function syncVault(force = false, check = false) {
   if (same && !check) return
   syncing = true
   await run(async () => {
-    const sk = hexToBytes(l.sk)
-    const remote = await fetchRemote(sk)
+    const k = keysOf(l)
+    const remote = await fetchRemote(k)
     if (remote && remote.ev.created_at > l.lastSync && !remote.ev.content) {
       // Eliminato da un altro dispositivo: si scollega anche qui (i dati locali restano).
       saveLocal(null)
@@ -366,7 +385,7 @@ export async function syncVault(force = false, check = false) {
     }
     if (same) return
     const at = nextStamp(l.lastSync)
-    const relays = await publish(sk, data, at)
+    const relays = await publish(k, data, at)
     saveLocal({ ...l, lastSync: at, hash, relays })
   })
   syncing = false
@@ -377,10 +396,10 @@ export const takeOtherVersion = () =>
   run(async () => {
     const l = local
     if (!l) return
-    const sk = hexToBytes(l.sk)
-    const remote = await fetchRemote(sk)
+    const k = keysOf(l)
+    const remote = await fetchRemote(k)
     if (!remote || !remote.ev.content) throw new VaultFail('notFound')
-    adopt(sk, l.method, { words: l.words, cred: l.cred }, remote)
+    adopt(k, l.method, { words: l.words, cred: l.cred }, remote)
   })
 
 /** Versione più nuova da un altro dispositivo: tieni questa e sovrascrivi. */
@@ -388,11 +407,11 @@ export const keepThisVersion = () =>
   run(async () => {
     const l = local
     if (!l) return
-    const sk = hexToBytes(l.sk)
-    const remote = await fetchRemote(sk)
+    const k = keysOf(l)
+    const remote = await fetchRemote(k)
     const data = snapshot()
     const at = nextStamp(Math.max(l.lastSync, remote?.ev.created_at ?? 0))
-    const relays = await publish(sk, data, at)
+    const relays = await publish(k, data, at)
     saveLocal({ ...l, lastSync: at, hash: hashOf(data), relays })
     set({ pending: false })
   })
@@ -406,10 +425,11 @@ export const deleteVault = () =>
   run(async () => {
     const l = local
     if (!l) return
-    const sk = hexToBytes(l.sk)
+    const k = keysOf(l)
+    const sk = k.sk
     const pk = getPublicKey(sk)
     const at = nextStamp(l.lastSync)
-    await publish(sk, null, at)
+    await publish(k, null, at)
     const del = finalizeEvent(
       { kind: 5, created_at: at, tags: [['a', `${KIND_VAULT}:${pk}:${dTag(pk)}`], ['k', String(KIND_VAULT)]], content: '' },
       sk,
