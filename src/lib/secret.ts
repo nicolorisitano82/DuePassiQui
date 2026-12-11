@@ -2,10 +2,9 @@
  * Chat segreta: un secondo strato di cifratura, sopra quello di ogni chat (NIP-17/NIP-44).
  *
  * Scambio delle chiavi (ibrido: per leggere bisogna rompere entrambi):
- *  - chi propone crea una coppia RSA-OAEP a 2048 bit e una ECDH P-256, usa e getta;
- *  - chi accetta crea la sua ECDH P-256 e un segreto casuale di 32 byte, che cifra con la
- *    chiave RSA di chi propone;
- *  - entrambi ricavano la chiave radice con HKDF-SHA256 da (segreto ECDH ‖ segreto RSA), legata a
+ *  - chi propone crea una coppia ML-KEM-768 (post-quantistica, FIPS 203) e una ECDH P-256, usa e getta;
+ *  - chi accetta crea la sua ECDH P-256 e incapsula un segreto verso la chiave ML-KEM di chi propone;
+ *  - entrambi ricavano la chiave radice con HKDF-SHA256 da (segreto ECDH ‖ segreto ML-KEM), legata a
  *    tutto lo scambio (id della chat segreta, chiavi delle due persone, chiavi pubbliche usa e getta).
  *
  * Ogni messaggio (testo, foto, video, vocali, posizione, reazioni, conferme) è cifrato con
@@ -18,11 +17,12 @@
  * nessuno si è messo in mezzo.
  */
 
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
+import { KEM_CT_BYTES, KEM_PK_BYTES } from './pq'
+
 const enc = new TextEncoder()
 const dec = new TextDecoder()
 
-const RSA_BITS = 2048
-const RSA_CT_BYTES = RSA_BITS / 8
 const EC_PUB_BYTES = 65 // P-256 non compresso
 /** Messaggi saltati (arrivati fuori ordine) di cui si tiene la chiave in attesa. */
 const MAX_SKIP = 1_000
@@ -68,9 +68,9 @@ async function step(ck: Uint8Array) {
 
 // ---------- Scambio ----------
 
-export type Offer = { ec: string; rsa: string }
+export type Offer = { ec: string; kem: string }
 export type Answer = { ec: string; ct: string }
-export type OfferPriv = { ec: CryptoKey; rsa: CryptoKey }
+export type OfferPriv = { ec: CryptoKey; kem: Uint8Array }
 
 /** Stato di una chat segreta stabilita (solo in memoria). */
 export type Keys = {
@@ -90,11 +90,11 @@ const isB64Len = (s: unknown, bytes: number): s is string =>
 
 export const validOffer = (x: unknown): x is Offer => {
   const o = x as Offer
-  return !!o && isB64Len(o.ec, EC_PUB_BYTES) && typeof o.rsa === 'string' && /^[A-Za-z0-9+/]+=*$/.test(o.rsa) && o.rsa.length < 600
+  return !!o && isB64Len(o.ec, EC_PUB_BYTES) && isB64Len(o.kem, KEM_PK_BYTES)
 }
 export const validAnswer = (x: unknown): x is Answer => {
   const a = x as Answer
-  return !!a && isB64Len(a.ec, EC_PUB_BYTES) && isB64Len(a.ct, RSA_CT_BYTES)
+  return !!a && isB64Len(a.ec, EC_PUB_BYTES) && isB64Len(a.ct, KEM_CT_BYTES)
 }
 
 const genEc = () => crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']) as Promise<CryptoKeyPair>
@@ -102,33 +102,17 @@ const importEc = (raw: string) => crypto.subtle.importKey('raw', buf(unb64(raw))
 const ecdh = async (priv: CryptoKey, pubRaw: string) =>
   new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: await importEc(pubRaw) }, priv, 256))
 
-/** Chi propone: chiavi usa e getta (RSA 2048 + ECDH P-256). */
+/** Chi propone: chiavi usa e getta (ML-KEM-768 + ECDH P-256). */
 export async function makeOffer(): Promise<{ offer: Offer; priv: OfferPriv }> {
-  const [rsa, ec] = await Promise.all([
-    crypto.subtle.generateKey(
-      { name: 'RSA-OAEP', modulusLength: RSA_BITS, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
-      false,
-      ['encrypt', 'decrypt'],
-    ) as Promise<CryptoKeyPair>,
-    genEc(),
-  ])
-  const [rsaPub, ecPub] = await Promise.all([
-    crypto.subtle.exportKey('spki', rsa.publicKey),
-    crypto.subtle.exportKey('raw', ec.publicKey),
-  ])
-  return { offer: { ec: b64(new Uint8Array(ecPub)), rsa: b64(new Uint8Array(rsaPub)) }, priv: { ec: ec.privateKey, rsa: rsa.privateKey } }
-}
-
-/** La chiave RSA dell'altra persona, solo se davvero a 2048 bit (o più): niente chiavi deboli. */
-async function importRsa(spki: string) {
-  const k = await crypto.subtle.importKey('spki', buf(unb64(spki)), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt'])
-  if ((k.algorithm as RsaHashedKeyAlgorithm).modulusLength < RSA_BITS) throw new Error('weak key')
-  return k
+  const ec = await genEc()
+  const kem = ml_kem768.keygen()
+  const ecPub = await crypto.subtle.exportKey('raw', ec.publicKey)
+  return { offer: { ec: b64(new Uint8Array(ecPub)), kem: b64(kem.publicKey) }, priv: { ec: ec.privateKey, kem: kem.secretKey } }
 }
 
 async function derive(sid: string, initiator: string, responder: string, offer: Offer, answer: Answer, ecShared: Uint8Array, secret: Uint8Array, out: Keys['out']): Promise<Keys> {
   const transcript = new Uint8Array(
-    await crypto.subtle.digest('SHA-256', enc.encode(['dpq-secret-v1', sid, initiator, responder, offer.ec, offer.rsa, answer.ec, answer.ct].join('|'))),
+    await crypto.subtle.digest('SHA-256', enc.encode(['dpq-secret-v2', sid, initiator, responder, offer.ec, offer.kem, answer.ec, answer.ct].join('|'))),
   )
   const root = await hkdf(concat(ecShared, secret), transcript, 'dpq-secret-root')
   ecShared.fill(0)
@@ -150,25 +134,18 @@ async function derive(sid: string, initiator: string, responder: string, offer: 
 
 /** Chi accetta: risponde all'offerta e ha subito le chiavi. */
 export async function acceptOffer(sid: string, initiator: string, responder: string, offer: Offer): Promise<{ answer: Answer; keys: Keys }> {
-  const rsa = await importRsa(offer.rsa)
   const ec = await genEc()
-  const secret = crypto.getRandomValues(new Uint8Array(32))
-  const [ct, ecPub, shared] = await Promise.all([
-    crypto.subtle.encrypt({ name: 'RSA-OAEP' }, rsa, buf(secret)),
-    crypto.subtle.exportKey('raw', ec.publicKey),
-    ecdh(ec.privateKey, offer.ec),
-  ])
-  const answer = { ec: b64(new Uint8Array(ecPub)), ct: b64(new Uint8Array(ct)) }
-  return { answer, keys: await derive(sid, initiator, responder, offer, answer, shared, secret, 'r2i') }
+  const { cipherText, sharedSecret } = ml_kem768.encapsulate(unb64(offer.kem))
+  const [ecPub, shared] = await Promise.all([crypto.subtle.exportKey('raw', ec.publicKey), ecdh(ec.privateKey, offer.ec)])
+  const answer = { ec: b64(new Uint8Array(ecPub)), ct: b64(cipherText) }
+  return { answer, keys: await derive(sid, initiator, responder, offer, answer, shared, sharedSecret, 'r2i') }
 }
 
 /** Chi ha proposto: completa con la risposta. */
 export async function finishOffer(sid: string, initiator: string, responder: string, offer: Offer, priv: OfferPriv, answer: Answer): Promise<Keys> {
-  const [secret, shared] = await Promise.all([
-    crypto.subtle.decrypt({ name: 'RSA-OAEP' }, priv.rsa, buf(unb64(answer.ct))).then((b) => new Uint8Array(b)),
-    ecdh(priv.ec, answer.ec),
-  ])
-  if (secret.length !== 32) throw new Error('bad secret')
+  const secret = ml_kem768.decapsulate(unb64(answer.ct), priv.kem)
+  priv.kem.fill(0)
+  const shared = await ecdh(priv.ec, answer.ec)
   return derive(sid, initiator, responder, offer, answer, shared, secret, 'i2r')
 }
 

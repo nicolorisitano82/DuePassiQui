@@ -132,6 +132,8 @@ export function useVault() {
 export const vaultWords = () => local?.words ?? null
 /** Chiave del profilo salvato (per i contatti): mai usata nella presenza. */
 export const vaultKey = (): Uint8Array | null => (local ? hexToBytes(local.sk) : null)
+/** Seme (sincronizzato, mai pubblicato) da cui nasce la chiave ML-KEM del profilo: uguale su tutti i dispositivi. */
+export const vaultKemSeed = (): Uint8Array | null => (local ? hexToBytes(local.ek) : null)
 let pubMemo: [string, string] | null = null
 export function vaultPub(): string | null {
   if (!local) return null

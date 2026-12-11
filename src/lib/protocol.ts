@@ -1,3 +1,4 @@
+import { isB64Len, KEM_PK_BYTES } from './pqConst'
 import { getPow } from 'nostr-tools/nip13'
 import { validTicket } from './ticket'
 import { validAnswer, validOffer } from './secret'
@@ -215,7 +216,7 @@ export type Payload =
   | { t: 'ver-c'; code: string } // verifica di persona: il codice letto sul telefono dell'altra persona
   | { t: 'ver-ok'; ok: boolean } // esito della verifica
   | { t: 'faro'; on: boolean } // ho acceso (o spento) il faro per farmi riconoscere
-  | { t: 'card'; pk: string; n: string } // biglietto: la mia chiave profilo, per ritrovarmi anche lontano
+  | { t: 'card'; pk: string; n: string; k?: string } // biglietto: la mia chiave profilo, per ritrovarmi anche lontano (k: la sua chiave ML-KEM)
   // Roulette: abbinamento reciproco nel giro `slot`, con il profilo (come una richiesta di chat).
   | { t: 'rl'; slot: number; n: string; d: string; tags: string[]; ib: string[] }
   | { t: 'rl-k'; keep: boolean } // dopo i 5 minuti: continuo / chiudo
@@ -229,20 +230,21 @@ export type Payload =
   | { t: 'got'; mid: string } // file scaricato: il mittente può cancellarlo dal server
   | { t: 'seen'; mid: string } // contenuto a tempo aperto (e quindi distrutto)
   // Chiamate: audio e video vanno diretti tra i telefoni (WebRTC); qui passano solo offerta e risposta.
-  | { t: 'call'; cid: string; video: boolean; stun: boolean; sdp: string; re?: string } // offerta (re: nuovo tentativo con STUN di quella chiamata)
-  | { t: 'call-ans'; cid: string; sdp: string } // risposta
+  | { t: 'call'; cid: string; video: boolean; stun: boolean; sdp: string; re?: string; k?: string } // k: chiave dei fotogrammi (vedi e2ee.ts) // offerta (re: nuovo tentativo con STUN di quella chiamata)
+  | { t: 'call-ans'; cid: string; sdp: string; k?: string } // risposta
   | { t: 'call-end'; cid: string; reason: CallEndReason } // fine, rifiuto, occupato, errore
   | { t: 'call-scr'; cid: string; on: boolean } // condivisione schermo iniziata / finita
   // File di qualsiasi dimensione, diretti tra i telefoni (vedi transfer.ts): proposta, accettazione,
   // connessioni (più in parallelo, un SDP ciascuna), fine.
-  | { t: 'ft-req'; fid: string; name: string; size: number; mime: string; n?: number } // n: cartella con n file (l'elenco passa sul canale diretto)
+  | { t: 'ft-req'; fid: string; name: string; size: number; mime: string; k: string; n?: number } // n: cartella con n file (l'elenco passa sul canale diretto)
   | { t: 'ft-acc'; fid: string }
   | { t: 'ft-sdp'; fid: string; offer: boolean; stun: boolean; sdps: string[] }
   | { t: 'ft-end'; fid: string; reason: FileEndReason }
   | { t: 'cap'; dir: boolean } // cosa sa fare il mio dispositivo (dir: ricevere cartelle intere)
+  | { t: 'kx' } // "ecco la mia chiave ML-KEM" (nel campo pqk della busta): la tua copia era vecchia
   | { t: 'hb'; on: boolean } // sono online (on) / sono appena uscito: busta effimera, non salvata
   // Chat segreta (vedi secret.ts): proposta, risposta, fine; poi i messaggi cifrati una seconda volta.
-  | { t: 'sx-req'; sid: string; ec: string; rsa: string }
+  | { t: 'sx-req'; sid: string; ec: string; kem: string }
   | { t: 'sx-acc'; sid: string; ec: string; ct: string }
   | { t: 'sx-end'; sid: string }
   | { t: 'sx'; sid: string; n: number; iv: string; ct: string }
@@ -275,16 +277,16 @@ export type GroupPayload =
   // Chiamate di gruppo (solo audio): ogni coppia si collega direttamente (maglia completa).
   | { t: 'gc-in'; gid: string; cid: string; stun: boolean } // sono nella chiamata (o: ricollegati a me, con STUN se true)
   | { t: 'gc-out'; gid: string; cid: string } // sono uscito dalla chiamata
-  | { t: 'gc-offer'; gid: string; cid: string; sdp: string; stun: boolean } // offerta (da chi ha la chiave minore)
-  | { t: 'gc-ans'; gid: string; cid: string; sdp: string } // risposta
+  | { t: 'gc-offer'; gid: string; cid: string; sdp: string; stun: boolean; k?: string } // offerta (da chi ha la chiave minore)
+  | { t: 'gc-ans'; gid: string; cid: string; sdp: string; k?: string } // risposta
   | { t: 'gc-cam'; gid: string; cid: string; on: boolean; scr?: boolean } // video acceso / spento (scr: è lo schermo)
   // Silent disco: chi fa da DJ manda la musica a ognuno, direttamente (WebRTC, solo ricezione).
   | { t: 'gd-on'; gid: string; sid: string; title: string } // c'è una silent disco (titolo del brano)
   | { t: 'gd-off'; gid: string; sid: string } // finita
   | { t: 'gd-join'; gid: string; sid: string } // voglio ascoltare
   | { t: 'gd-leave'; gid: string; sid: string } // smetto di ascoltare
-  | { t: 'gd-offer'; gid: string; sid: string; sdp: string } // DJ → ascoltatore
-  | { t: 'gd-ans'; gid: string; sid: string; sdp: string } // ascoltatore → DJ
+  | { t: 'gd-offer'; gid: string; sid: string; sdp: string; k?: string } // DJ → ascoltatore (k: chiave della musica, vedi e2ee.ts)
+  | { t: 'gd-ans'; gid: string; sid: string; sdp: string; k?: string } // ascoltatore → DJ (k: so decifrare)
   // Onda di luce: colori sincronizzati sugli schermi di tutto il gruppo, dall'istante `at`.
   | { t: 'g-lw'; gid: string; at: number; dur: number; mode: LightMode; pal: number; seed: string }
 
@@ -342,6 +344,9 @@ export function cleanGroupName(n: string): string {
     .slice(0, MAX_GROUP_NAME)
 }
 
+/** Chiave dei fotogrammi di una chiamata (32 byte in base64), se c'è. */
+const mediaKey = (k: unknown): { k?: string } => (isB64Len(k, 32) ? { k } : {})
+
 function parseMembers(x: unknown): GroupMember[] | null {
   if (!Array.isArray(x) || x.length < 1 || x.length > MAX_EVENT_MEMBERS) return null
   const out: GroupMember[] = []
@@ -388,16 +393,19 @@ export function decodePayload(content: string): Payload | null {
     case 'card': {
       if (!isHex64(c.pk) || typeof c.n !== 'string') return null
       const n = cleanProfile({ nick: c.n, description: '', tags: [] }).nick
-      return isValidNick(n) ? { t: 'card', pk: c.pk, n } : null
+      if (!isValidNick(n)) return null
+      return isB64Len(c.k, KEM_PK_BYTES) ? { t: 'card', pk: c.pk, n, k: c.k } : { t: 'card', pk: c.pk, n }
     }
     case 'sx-req': {
-      const o = { ec: c.ec, rsa: c.rsa }
+      const o = { ec: c.ec, kem: c.kem }
       return isHex64(c.sid) && validOffer(o) ? { t: 'sx-req', sid: c.sid, ...o } : null
     }
     case 'sx-acc': {
       const a = { ec: c.ec, ct: c.ct }
       return isHex64(c.sid) && validAnswer(a) ? { t: 'sx-acc', sid: c.sid, ...a } : null
     }
+    case 'kx':
+      return { t: 'kx' }
     case 'sx-end':
       return isHex64(c.sid) ? { t: 'sx-end', sid: c.sid } : null
     case 'sx':
@@ -504,19 +512,19 @@ export function decodePayload(content: string): Payload | null {
       return isHex64(c.gid) && isMid(c.mid) && typeof c.ok === 'boolean' ? { t: 'g-meet-r', gid: c.gid, mid: c.mid, ok: c.ok } : null
     case 'call':
       if (!isMid(c.cid) || typeof c.video !== 'boolean' || typeof c.stun !== 'boolean' || !isSdp(c.sdp)) return null
-      return { t: 'call', cid: c.cid, video: c.video, stun: c.stun, sdp: c.sdp, ...(isMid(c.re) ? { re: c.re } : {}) }
+      return { t: 'call', cid: c.cid, video: c.video, stun: c.stun, sdp: c.sdp, ...(isMid(c.re) ? { re: c.re } : {}), ...mediaKey(c.k) }
     case 'call-ans':
       if (!isMid(c.cid) || !isSdp(c.sdp)) return null
-      return { t: 'call-ans', cid: c.cid, sdp: c.sdp }
+      return { t: 'call-ans', cid: c.cid, sdp: c.sdp, ...mediaKey(c.k) }
     case 'call-end':
       if (!isMid(c.cid) || !CALL_END.includes(c.reason as CallEndReason)) return null
       return { t: 'call-end', cid: c.cid, reason: c.reason as CallEndReason }
     case 'call-scr':
       return isMid(c.cid) && typeof c.on === 'boolean' ? { t: 'call-scr', cid: c.cid, on: c.on } : null
     case 'ft-req':
-      if (!isMid(c.fid) || typeof c.name !== 'string' || !Number.isSafeInteger(c.size) || (c.size as number) < 0) return null
+      if (!isMid(c.fid) || typeof c.name !== 'string' || !Number.isSafeInteger(c.size) || (c.size as number) < 0 || !isB64Len(c.k, 32)) return null
       return {
-        t: 'ft-req', fid: c.fid, name: cleanFileName(c.name) ?? 'file', size: c.size as number,
+        t: 'ft-req', fid: c.fid, name: cleanFileName(c.name) ?? 'file', size: c.size as number, k: c.k,
         mime: typeof c.mime === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(c.mime) && c.mime.length <= 100 ? c.mime : 'application/octet-stream',
         ...(Number.isSafeInteger(c.n) && (c.n as number) > 0 ? { n: c.n as number } : {}),
       }
@@ -560,10 +568,10 @@ export function decodePayload(content: string): Payload | null {
       return isHex64(c.gid) && isMid(c.cid) ? { t: 'gc-out', gid: c.gid, cid: c.cid } : null
     case 'gc-offer':
       if (!isHex64(c.gid) || !isMid(c.cid) || !isSdp(c.sdp) || typeof c.stun !== 'boolean') return null
-      return { t: 'gc-offer', gid: c.gid, cid: c.cid, sdp: c.sdp, stun: c.stun }
+      return { t: 'gc-offer', gid: c.gid, cid: c.cid, sdp: c.sdp, stun: c.stun, ...mediaKey(c.k) }
     case 'gc-ans':
       if (!isHex64(c.gid) || !isMid(c.cid) || !isSdp(c.sdp)) return null
-      return { t: 'gc-ans', gid: c.gid, cid: c.cid, sdp: c.sdp }
+      return { t: 'gc-ans', gid: c.gid, cid: c.cid, sdp: c.sdp, ...mediaKey(c.k) }
     case 'gc-cam':
       if (!isHex64(c.gid) || !isMid(c.cid) || typeof c.on !== 'boolean') return null
       return { t: 'gc-cam', gid: c.gid, cid: c.cid, on: c.on, ...(c.scr === true ? { scr: true } : {}) }
@@ -577,7 +585,8 @@ export function decodePayload(content: string): Payload | null {
     case 'gd-offer':
     case 'gd-ans':
       if (!isHex64(c.gid) || !isMid(c.sid) || !isSdp(c.sdp)) return null
-      return { t: c.t, gid: c.gid, sid: c.sid, sdp: c.sdp }
+      if (c.t === 'gd-ans') return { t: 'gd-ans', gid: c.gid, sid: c.sid, sdp: c.sdp, ...(c.k === '1' ? { k: '1' } : {}) }
+      return { t: 'gd-offer', gid: c.gid, sid: c.sid, sdp: c.sdp, ...mediaKey(c.k) }
     case 'g-lw':
       if (!isHex64(c.gid) || !isNum(c.at) || !isNum(c.dur) || !LIGHT_MODES.includes(c.mode as LightMode) || !isMid(c.seed)) return null
       return { t: 'g-lw', gid: c.gid, at: c.at, dur: Math.min(180, Math.max(10, Math.round(c.dur))), mode: c.mode as LightMode, pal: isNum(c.pal) ? Math.abs(Math.round(c.pal)) % 4 : 0, seed: c.seed }

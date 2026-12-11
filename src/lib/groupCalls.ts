@@ -3,6 +3,7 @@ import { gather, getScreenTrack, pickStun } from './calls'
 import type { Payload } from './protocol'
 import { freshTrack, getUserMediaPreferred, setDevicePref, type DeviceKind } from './media'
 import { VideoAdapter } from './adapt'
+import { e2eeConfig, MediaCrypt, mediaE2ee, newMediaKey, preferVp8 } from './e2ee'
 
 /** Video solo fino a 4 persone: ognuno invia una copia del proprio video a ciascuno degli altri. */
 export const GROUP_VIDEO_MAX = 4
@@ -383,6 +384,8 @@ export class GroupCalls {
     this.timers.delete(pk)
     this.pcs.get(pk)?.close()
     this.pcs.delete(pk)
+    this.crypts.get(pk)?.close()
+    this.crypts.delete(pk)
     this.adapters.get(pk)?.stop()
     this.adapters.delete(pk)
     this.remote.delete(pk)
@@ -408,12 +411,25 @@ export class GroupCalls {
    * `offerer`: chi offre crea anche il canale video (con o senza fotocamera). Chi risponde lo
    * trova nell'offerta e lo attiva in `answer`.
    */
+  /** Chiave dei miei fotogrammi in questa chiamata (la stessa per tutti) e quelle degli altri (vedi e2ee.ts). */
+  private myKey: string | undefined
+  private peerKeys = new Map<string, string>()
+  private crypts = new Map<string, MediaCrypt>()
+  private mediaKey() {
+    return (this.myKey ??= newMediaKey())
+  }
+
   private createPc(pk: string, stun: boolean, offerer: boolean) {
     this.closePc(pk)
     const st = this.state!
-    const pc = new RTCPeerConnection({ iceServers: stun ? pickStun(this.d.stunList()) : [] })
+    const pc = new RTCPeerConnection({ iceServers: stun ? pickStun(this.d.stunList()) : [], ...e2eeConfig() })
     st.local?.getAudioTracks().forEach((t) => pc.addTrack(t, st.local!))
     if (offerer) pc.addTransceiver(this.outVideo() ?? 'video', { direction: 'sendrecv', streams: st.local ? [st.local] : [] })
+    // Cifratura dei fotogrammi montata subito, prima di offerta e risposta (vedi e2ee.ts).
+    if (this.mediaKey()) {
+      if (offerer) preferVp8(pc)
+      this.crypts.set(pk, new MediaCrypt(pc))
+    }
     pc.ontrack = (e) => {
       // Audio e video arrivano come tracce separate: si tengono in un unico flusso per persona.
       let stream = this.remote.get(pk)
@@ -466,10 +482,11 @@ export class GroupCalls {
     if (!st || st.phase !== 'joined') return
     const { gid, cid } = st
     const pc = this.createPc(pk, stun, true)
+    const k = this.myKey
     await pc.setLocalDescription(await pc.createOffer())
     const sdp = await gather(pc, stun ? CALL_GATHER_STUN_MS : CALL_GATHER_MS)
     if (this.pcs.get(pk) !== pc || this.state?.cid !== cid) return
-    if (!(await this.d.send(pk, { t: 'gc-offer', gid, cid, sdp, stun }))) this.setLink(pk, { state: 'failed' })
+    if (!(await this.d.send(pk, { t: 'gc-offer', gid, cid, sdp, stun, ...(k ? { k } : {}) }))) this.setLink(pk, { state: 'failed' })
   }
 
   private async answer(pk: string, sdp: string, stun: boolean) {
@@ -479,6 +496,12 @@ export class GroupCalls {
     const pc = this.createPc(pk, stun, false)
     try {
       await pc.setRemoteDescription({ type: 'offer', sdp })
+      // Cifratura dei fotogrammi (solo se la sappiamo fare entrambi; altrimenti passano come prima),
+      // montata prima di mettere la fotocamera sul canale video: dopo, Chrome non la applica.
+      const c = this.crypts.get(pk)
+      c?.attach()
+      if (c && this.peerKeys.has(pk)) preferVp8(pc)
+      c?.setKeys(this.myKey, this.peerKeys.get(pk))
       // Canale video dell'offerta (assente con versioni vecchie dell'app): lo si usa anche per inviare.
       const v = pc.getTransceivers().find((t) => t.receiver.track.kind === 'video')
       if (v) {
@@ -493,7 +516,8 @@ export class GroupCalls {
     }
     const ans = await gather(pc, stun ? CALL_GATHER_STUN_MS : CALL_GATHER_MS)
     if (this.pcs.get(pk) !== pc || this.state?.cid !== cid) return
-    if (!(await this.d.send(pk, { t: 'gc-ans', gid, cid, sdp: ans }))) this.setLink(pk, { state: 'failed' })
+    const k = this.peerKeys.has(pk) ? this.myKey : undefined
+    if (!(await this.d.send(pk, { t: 'gc-ans', gid, cid, sdp: ans, ...(k ? { k } : {}) }))) this.setLink(pk, { state: 'failed' })
   }
 
   private reannounce() {
@@ -506,6 +530,8 @@ export class GroupCalls {
   }
 
   private teardown() {
+    this.myKey = undefined
+    this.peerKeys.clear()
     clearTimeout(this.ringTimer)
     clearInterval(this.announceTimer)
     for (const pk of [...this.pcs.keys()]) this.closePc(pk)
@@ -635,6 +661,8 @@ export class GroupCalls {
     if (p.t === 'gc-offer') {
       if (this.iOffer(from)) return // offre chi ha la chiave minore: offerta fuori regola
       this.addPresent(from)
+      if (p.k && mediaE2ee()) this.peerKeys.set(from, p.k)
+      else this.peerKeys.delete(from)
       void this.answer(from, p.sdp, p.stun)
       return
     }
@@ -645,6 +673,9 @@ export class GroupCalls {
     if (p.t === 'gc-ans') {
       const pc = this.pcs.get(from)
       if (!pc || pc.signalingState !== 'have-local-offer') return
+      if (p.k) this.peerKeys.set(from, p.k)
+      else this.peerKeys.delete(from)
+      this.crypts.get(from)?.setKeys(this.myKey, p.k) // senza la sua chiave: fotogrammi come prima
       pc.setRemoteDescription({ type: 'answer', sdp: p.sdp }).catch(() => this.setLink(from, { state: 'failed' }))
     }
   }

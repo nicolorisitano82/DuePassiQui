@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@noble/hashes": "^2.0.1",
+    "@noble/post-quantum": "^0.8.0",
     "ngeohash": "^0.6.4",
     "nostr-tools": "^2.26.1",
     "qrcode-generator": "^1.5.2"

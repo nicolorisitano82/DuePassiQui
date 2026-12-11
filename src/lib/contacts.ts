@@ -5,7 +5,8 @@ import { useSyncExternalStore } from 'react'
  * La chiave è la loro chiave profilo (quella del profilo salvato), mai quella di sessione.
  * L'elenco viaggia nel profilo salvato (vault.ts); i messaggi no, restano sul dispositivo.
  */
-export type Contact = { n: string; at: number }
+/** k: chiave ML-KEM del contatto (base64), per scrivergli con lo strato post-quantistico. */
+export type Contact = { n: string; at: number; k?: string }
 
 const KEY = 'duepassiqui.contacts'
 const MAX = 300
@@ -20,7 +21,7 @@ function load(): Record<string, Contact> {
     if (!x || typeof x !== 'object' || Array.isArray(x)) return {}
     const out: Record<string, Contact> = {}
     for (const [k, v] of Object.entries(x as Record<string, Contact>)) {
-      if (isKey(k) && v && typeof v.n === 'string' && typeof v.at === 'number') out[k] = { n: v.n, at: v.at }
+      if (isKey(k) && v && typeof v.n === 'string' && typeof v.at === 'number') out[k] = { n: v.n, at: v.at, ...(typeof v.k === 'string' ? { k: v.k } : {}) }
     }
     return out
   } catch {
@@ -43,12 +44,13 @@ export const getContact = (pk: string): Contact | undefined => cache[pk]
 export const isContact = (pk: string) => !!cache[pk]
 
 /** Salva (o aggiorna il nome) / toglie un contatto. */
-export function setContact(pk: string, on: { n: string } | null) {
+export function setContact(pk: string, on: { n: string; k?: string } | null) {
   if (!isKey(pk)) return
   const next = { ...cache }
   if (!on) delete next[pk]
   else {
-    next[pk] = { n: on.n, at: cache[pk]?.at ?? Date.now() }
+    const k = on.k ?? cache[pk]?.k
+    next[pk] = { n: on.n, at: cache[pk]?.at ?? Date.now(), ...(k ? { k } : {}) }
     const extra = Object.keys(next).length - MAX
     if (extra > 0) for (const [k] of Object.entries(next).sort((a, b) => a[1].at - b[1].at).slice(0, extra)) delete next[k]
   }

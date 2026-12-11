@@ -1,6 +1,7 @@
 import { CALL_GATHER_STUN_MS } from './config'
 import { gather, pickStun } from './calls'
 import type { Payload } from './protocol'
+import { e2eeConfig, MediaCrypt, mediaE2ee, newMediaKey } from './e2ee'
 
 /**
  * Silent disco: in un gruppo (o evento) una persona fa da DJ e manda la musica a chi vuole
@@ -349,11 +350,13 @@ export class SilentDisco {
         return
       case 'gd-offer':
         if (s?.role !== 'listener' || s.sid !== p.sid || from !== s.dj) return
-        void this.answer(from, p.sdp)
+        void this.answer(from, p.sdp, p.k)
         return
       case 'gd-ans': {
         const pc = this.pcs.get(from)
         if (s?.role !== 'dj' || s.sid !== p.sid || !pc) return
+        // L'ascoltatore sa decifrare: da qui la musica esce cifrata (vedi e2ee.ts).
+        this.crypts.get(from)?.setKeys(p.k ? this.djKey : undefined, p.k ? this.djKey : undefined)
         void pc.setRemoteDescription({ type: 'answer', sdp: p.sdp }).catch(() => {})
         return
       }
@@ -361,8 +364,13 @@ export class SilentDisco {
   }
 
   private newPc() {
-    return new RTCPeerConnection({ iceServers: pickStun(this.d.stunList()) })
+    return new RTCPeerConnection({ iceServers: pickStun(this.d.stunList()), ...e2eeConfig() })
   }
+
+  /** Chiave della musica di questa silent disco (DJ), passata nell'offerta. */
+  private djKey: string | undefined
+  private djSid: string | undefined
+  private crypts = new Map<string, MediaCrypt>()
 
   /** DJ → ascoltatore: offerta con la sola traccia audio in uscita. */
   private async offer(to: string) {
@@ -371,6 +379,14 @@ export class SilentDisco {
     const pc = this.newPc()
     this.pcs.set(to, pc)
     for (const t of this.out.getAudioTracks()) pc.addTrack(t, this.out)
+    if (this.djSid !== s.sid) {
+      this.djSid = s.sid
+      this.djKey = newMediaKey()
+    }
+    if (this.djKey) {
+      this.crypts.get(to)?.close()
+      this.crypts.set(to, new MediaCrypt(pc)) // la chiave si attiva se l'ascoltatore sa decifrare
+    }
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
         const cur = this.state
@@ -382,11 +398,13 @@ export class SilentDisco {
     const sdp = await gather(pc, CALL_GATHER_STUN_MS)
     const cur = this.state
     if (cur?.role !== 'dj' || cur.sid !== s.sid) return pc.close()
-    await this.d.send(to, { t: 'gd-offer', gid: s.gid, sid: s.sid, sdp })
+    const k = this.djKey
+    await this.d.send(to, { t: 'gd-offer', gid: s.gid, sid: s.sid, sdp, ...(k ? { k } : {}) })
   }
 
   /** Ascoltatore: risposta, poi la musica arriva come flusso audio. */
-  private async answer(from: string, sdp: string) {
+  private async answer(from: string, sdp: string, key?: string) {
+    const k = key && mediaE2ee() ? key : undefined
     const s = this.state
     if (s?.role !== 'listener') return
     this.pcs.get(from)?.close()
@@ -401,11 +419,13 @@ export class SilentDisco {
       if (pc.connectionState === 'failed' && cur?.role === 'listener') this.set({ ...cur, phase: 'failed' })
     }
     await pc.setRemoteDescription({ type: 'offer', sdp: hifi(sdp) })
+    if (k) new MediaCrypt(pc).setKeys(k, k)
     const ans = await pc.createAnswer()
     await pc.setLocalDescription({ type: 'answer', sdp: hifi(ans.sdp ?? '') })
     const local = await gather(pc, CALL_GATHER_STUN_MS)
     const cur = this.state
     if (cur?.role !== 'listener' || cur.sid !== s.sid) return pc.close()
-    await this.d.send(from, { t: 'gd-ans', gid: s.gid, sid: s.sid, sdp: local })
+    // k nella risposta: "so decifrare" (il DJ non ha bisogno di una chiave mia: io non mando nulla).
+    await this.d.send(from, { t: 'gd-ans', gid: s.gid, sid: s.sid, sdp: local, ...(k ? { k: '1' } : {}) })
   }
 }

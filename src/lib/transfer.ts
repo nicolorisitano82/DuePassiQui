@@ -2,6 +2,31 @@ import type { FileEndReason, Payload } from './protocol'
 import { cleanFileName } from './protocol'
 import { gather, pickStun } from './calls'
 import { CALL_GATHER_MS, CALL_GATHER_STUN_MS } from './config'
+import { b64, unb64 } from './secret'
+
+/**
+ * Cifratura propria sopra quella di WebRTC (DTLS, a curve ellittiche): ogni pezzo è cifrato con
+ * AES-256-GCM con una chiave casuale del trasferimento, passata nella richiesta (ft-req), che
+ * viaggia nella chat con lo strato post-quantistico. Chi registrasse oggi il traffico e rompesse
+ * domani DTLS con un computer quantistico troverebbe ancora tutto cifrato. Il nonce è (tipo,
+ * lunghezza, posizione): lo stesso nonce torna solo per lo stesso pezzo dello stesso file.
+ */
+const TAG = 16
+const KIND_DATA = 0
+const KIND_MANIFEST = 1
+function nonce(kind: number, len: number, pos: number) {
+  const n = new Uint8Array(12)
+  const v = new DataView(n.buffer)
+  v.setUint32(0, ((kind & 0xff) << 24) | (len & 0xffffff))
+  v.setUint32(4, Math.floor(pos / 2 ** 32))
+  v.setUint32(8, pos >>> 0)
+  return n
+}
+const aesKey = (raw: Uint8Array, use: KeyUsage[]) => crypto.subtle.importKey('raw', new Uint8Array(raw), 'AES-GCM', false, use)
+const seal = async (k: CryptoKey, kind: number, pos: number, plain: ArrayBuffer) =>
+  crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce(kind, plain.byteLength, pos) }, k, plain)
+const unseal = async (k: CryptoKey, kind: number, pos: number, ct: ArrayBuffer) =>
+  crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce(kind, ct.byteLength - TAG, pos) }, k, ct)
 
 /**
  * File e cartelle di qualsiasi dimensione, diretti tra i dispositivi (WebRTC), mai su un server.
@@ -320,6 +345,11 @@ type Job = {
   entries?: Entry[]
   early: [number, ArrayBuffer][]
   blocks: Map<number, number>
+  /** Chiave AES-GCM del trasferimento (vedi sopra); raw: quella da mandare nella richiesta. */
+  key?: Promise<CryptoKey>
+  raw?: string
+  /** Tentativo in corso per ogni blocco: i pezzi di un tentativo vecchio non si contano. */
+  tries: Map<number, number>
   got: number
   whole?: File
   // velocità
@@ -368,7 +398,7 @@ export class Transfers {
   private newJob(x: FileXfer): Job {
     return {
       x, pcs: [], dcs: [], cursor: 0, retry: [], busy: new Set(), sent: 0,
-      early: [], blocks: new Map(), got: 0, lastBytes: 0, lastAt: Date.now(),
+      early: [], blocks: new Map(), tries: new Map(), got: 0, lastBytes: 0, lastAt: Date.now(),
     }
   }
 
@@ -408,10 +438,13 @@ export class Transfers {
       j.manifest = JSON.stringify(entries.map((e) => [e.p, e.s]))
     }
     j.x = x
+    const raw = crypto.getRandomValues(new Uint8Array(32))
+    j.raw = b64(raw)
+    j.key = aesKey(raw, ['encrypt'])
     this.jobs.set(fid, j)
     this.emit()
     void this.deps
-      .send(peer, { t: 'ft-req', fid, name: x.name, size: x.size, mime: x.mime, ...(x.count ? { n: x.count } : {}) })
+      .send(peer, { t: 'ft-req', fid, name: x.name, size: x.size, mime: x.mime, k: j.raw, ...(x.count ? { n: x.count } : {}) })
       .then((ok) => !ok && this.end(fid, 'failed', false))
     return x
   }
@@ -504,7 +537,10 @@ export class Transfers {
           fid: p.fid, peer: from, dir: 'in', name: p.name, size: p.size, mime: p.mime, ...(p.n ? { count: p.n } : {}),
           phase: 'incoming', done: 0, speed: 0, stun: false, links: 0,
         }
-        this.jobs.set(p.fid, this.newJob(x))
+        const nj = this.newJob(x)
+        nj.key = aesKey(unb64(p.k), ['decrypt'])
+        nj.key.catch(() => {}) // chiave non valida: si scopre al primo pezzo
+        this.jobs.set(p.fid, nj)
         this.emit()
         return x
       }
@@ -626,13 +662,17 @@ export class Transfers {
       this.started(j)
       this.patch(j, { links: this.openLinks(j) })
       // L'elenco dei file va prima dei dati, sul primo canale (chi riceve tiene da parte ciò che arriva prima).
-      if (first && j.manifest) {
-        const m = j.manifest
-        const n = Math.ceil(m.length / MANIFEST_PART)
-        for (let i = 0; i < n; i++) dc.send(`#${i}/${n}:${m.slice(i * MANIFEST_PART, (i + 1) * MANIFEST_PART)}`)
-      }
-      if (j.x.size === 0) return // niente da mandare: chi riceve conferma subito
-      void this.pump(j, dc)
+      void (async () => {
+        if (first && j.manifest) {
+          // Anche i nomi dei file sono cifrati.
+          const m = b64(new Uint8Array(await seal(await j.key!, KIND_MANIFEST, 0, new TextEncoder().encode(j.manifest).buffer)))
+          const n = Math.ceil(m.length / MANIFEST_PART)
+          if (dc.readyState !== 'open') return
+          for (let i = 0; i < n; i++) dc.send(`#${i}/${n}:${m.slice(i * MANIFEST_PART, (i + 1) * MANIFEST_PART)}`)
+        }
+        if (j.x.size === 0) return // niente da mandare: chi riceve conferma subito
+        void this.pump(j, dc)
+      })()
     }
     dc.onmessage = (e) => {
       if (e.data === 'ok' && !isOver(j.x.phase)) this.end(j.x.fid, 'done', false)
@@ -694,8 +734,9 @@ export class Transfers {
     if (j.busy.has(dc)) return
     j.busy.add(dc)
     try {
-      const chunk = this.chunkFor(j, dc)
+      const chunk = this.chunkFor(j, dc) - TAG // sul filo va anche il tag di AES-GCM
       const block = chunk * BLOCK_CHUNKS
+      const key = await j.key!
       for (;;) {
         if (dc.readyState !== 'open' || isOver(j.x.phase) || !j.blob) return
         const range = this.nextRange(j, block)
@@ -710,7 +751,7 @@ export class Transfers {
             await this.waitLow(dc)
             if (dc.readyState !== 'open' || isOver(j.x.phase)) throw new Error('closed')
             const piece = buf.slice(off, Math.min(buf.byteLength, off + chunk))
-            await this.sendSafe(dc, piece)
+            await this.sendSafe(dc, await seal(key, KIND_DATA, start + off, piece))
             j.sent += piece.byteLength
           }
           ok = true
@@ -739,6 +780,7 @@ export class Transfers {
     j.dcs.push(dc)
     let pos = -1
     let blockStart = -1
+    let attempt = 0
     const opened = () => {
       this.started(j)
       this.patch(j, { links: this.openLinks(j) })
@@ -760,17 +802,32 @@ export class Transfers {
           // Blocco rimandato: i byte contati la volta prima non si contano due volte.
           j.got -= j.blocks.get(n) ?? 0
           j.blocks.set(n, 0)
+          attempt = (j.tries.get(n) ?? 0) + 1
+          j.tries.set(n, attempt)
         } else if (e.data[0] === '#') this.onManifestPart(j, e.data)
         return
       }
-      const data = e.data as ArrayBuffer
-      const len = data.byteLength // il buffer passa al worker e si stacca: la lunghezza si legge prima
-      if (pos < 0 || pos + len > j.x.size) return
-      this.write(j, pos, data)
+      const ct = e.data as ArrayBuffer
+      const len = ct.byteLength - TAG
+      if (pos < 0 || len < 0 || pos + len > j.x.size) return
+      const at = pos
+      const b = blockStart
+      const a = attempt
       pos += len
-      j.got += len
-      j.blocks.set(blockStart, (j.blocks.get(blockStart) ?? 0) + len)
-      if (j.got >= j.x.size) void this.complete(j)
+      // In ordine di arrivo si assegna la posizione; la decifratura (asincrona) poi scrive lì.
+      void (async () => {
+        let data: ArrayBuffer
+        try {
+          data = await unseal(await j.key!, KIND_DATA, at, ct)
+        } catch {
+          return void this.end(j.x.fid, 'failed') // pezzo alterato o chiave sbagliata
+        }
+        if (isOver(j.x.phase) || j.tries.get(b) !== a) return
+        this.write(j, at, data) // il buffer passa al worker e si stacca: dopo non si legge più
+        j.got += len
+        j.blocks.set(b, (j.blocks.get(b) ?? 0) + len)
+        if (j.got >= j.x.size) void this.complete(j)
+      })()
     }
   }
 
@@ -788,13 +845,22 @@ export class Transfers {
     j.parts ??= new Array(n).fill(null)
     j.parts[i] = s.slice(m[0].length)
     if (j.parts.some((p) => p === null)) return
-    let list: unknown
-    try {
-      list = JSON.parse(j.parts.join(''))
-    } catch {
-      return void this.end(j.x.fid, 'failed')
-    }
+    const sealed = j.parts.join('')
     j.parts = undefined
+    void (async () => {
+      let list: unknown
+      try {
+        const ct = unb64(sealed)
+        list = JSON.parse(new TextDecoder().decode(await unseal(await j.key!, KIND_MANIFEST, 0, ct.buffer as ArrayBuffer)))
+      } catch {
+        return void this.end(j.x.fid, 'failed')
+      }
+      this.onManifest(j, list)
+    })()
+  }
+
+  private onManifest(j: Job, list: unknown) {
+    if (j.entries || isOver(j.x.phase)) return
     const entries: Entry[] = []
     let o = 0
     for (const it of Array.isArray(list) ? list : []) {

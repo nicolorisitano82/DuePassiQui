@@ -43,7 +43,8 @@ import {
   NEAR_SEND_MS,
 } from './config'
 import { contactSeen, getContact, isContact, markContactSeen, setContact } from './contacts'
-import { subscribeVault, vaultKey, vaultPub } from './vault'
+import { subscribeVault, vaultKemSeed, vaultKey, vaultPub } from './vault'
+import { b64 as pqB64, forgetPq, isB64Len, KEM_CT_BYTES, KEM_PK_BYTES, kemFor, open as pqOpen, seal as pqSeal } from './pq'
 import { Transfers, canReceiveFolder, type FileEnd } from './transfer'
 import { KIND_EPHEMERAL_WRAP, ephemeralWrap, unwrapAny } from './ephemeral'
 import { HEARTBEAT_MS, showOnline, subscribeShowOnline } from './online'
@@ -224,7 +225,9 @@ export type Conv = {
   /** Chat con un contatto salvato: viaggia tra le chiavi profilo (vault.ts), anche da lontano. */
   contact?: true
   /** L'altra persona mi ha lasciato il suo biglietto (chiave profilo e nome). */
-  card?: { pk: string; n: string }
+  card?: { pk: string; n: string; k?: string }
+  /** Chiave ML-KEM dell'altra persona (base64): i messaggi hanno anche lo strato post-quantistico. */
+  kem?: string
   /** Le ho lasciato il mio biglietto. */
   cardSent?: boolean
   /** Cosa sa fare il dispositivo dell'altra persona (dir: ricevere cartelle intere). */
@@ -540,7 +543,7 @@ type GroupOutgoing = {
 const SHOP_PAYLOADS = new Set<string>(['req', 'msg', 'img', 'blob', 'loc', 'ack', 'got', 'bye', 'dec', 'typ', 'rx', 'seen', 'del', 'edit', 'dis'])
 
 /** Cosa passa tra contatti salvati: messaggi, foto, video, vocali, reazioni, conferme. */
-const CONTACT_PAYLOADS = new Set<string>(['msg', 'img', 'blob', 'ack', 'got', 'seen', 'typ', 'rx', 'del', 'edit', 'dis', 'cap', 'hb', 'ft-req', 'ft-acc', 'ft-sdp', 'ft-end'])
+const CONTACT_PAYLOADS = new Set<string>(['msg', 'img', 'blob', 'ack', 'got', 'seen', 'typ', 'rx', 'del', 'edit', 'dis', 'cap', 'hb', 'kx', 'ft-req', 'ft-acc', 'ft-sdp', 'ft-end'])
 /** I messaggi dei contatti si cercano sui relay fino a qualche giorno indietro (le buste NIP-17 hanno l'ora sfalsata fino a 2 giorni). */
 const CONTACT_LOOKBACK_S = 4 * 24 * 3600
 
@@ -1136,6 +1139,9 @@ class Session {
     this.groupCalls.leave()
     this.transfers.closeAll()
     this.heartbeat(false)
+    this.kems.clear()
+    this.knowsMine.clear()
+    forgetPq()
     const active = Object.values(this.state.convs).filter((c) => c.status === 'active')
     await Promise.race([
       Promise.allSettled([
@@ -1717,7 +1723,7 @@ class Session {
     this.seen.add(rumor.id)
     const from = rumor.pubkey
     if (from === this.pk || this.isBlocked(from)) return
-    const payload = decodePayload(rumor.content)
+    const payload = this.openContent(rumor.content, from, false)
     if (!payload || !this.fresh(payload, rumor.created_at)) return
     // Un messaggio che manda in errore il gestore si scarta: la coda dei messaggi non si ferma.
     try {
@@ -1743,7 +1749,7 @@ class Session {
     const from = rumor.pubkey
     const c = getContact(from)
     if (!c || from === vaultPub() || this.isBlocked(from)) return
-    const payload = decodePayload(rumor.content)
+    const payload = this.openContent(rumor.content, from, true)
     if (!payload || !CONTACT_PAYLOADS.has(payload.t) || !this.fresh(payload, rumor.created_at)) return
     const conv = this.state.convs[from]
     if (conv && !conv.contact) return
@@ -1772,6 +1778,7 @@ class Session {
     if (conv?.group) return // una chiave di gruppo non è una persona
     const at = Date.now()
     if (p.t === 'hb') return this.onHeartbeat(from, p.on)
+    if (p.t === 'kx') return // la chiave ML-KEM era nella busta: già presa
     // Qualsiasi cosa arrivi da chi ho in chat dice che è online.
     if (conv?.status === 'active') this.markAlive(from)
 
@@ -1922,7 +1929,7 @@ class Session {
         if (conv.status === 'active') this.onBeacon(from, p.on)
         return
       case 'card':
-        if (conv.status === 'active') this.onCard(from, p.pk, p.n)
+        if (conv.status === 'active') this.onCard(from, p.pk, p.n, p.k)
         return
       case 'cap':
         if (conv.status === 'active' && conv.caps?.dir !== p.dir) this.updateConv(from, { caps: { dir: p.dir } })
@@ -2038,7 +2045,7 @@ class Session {
     const contact = !!this.state.convs[to]?.contact
     const sk = contact ? vaultKey() : this.sk
     if (!sk || (contact && !CONTACT_PAYLOADS.has(p.t))) return false
-    const wrap = nip17.wrapEvent(sk, { publicKey: to }, encodePayload(p))
+    const wrap = nip17.wrapEvent(sk, { publicKey: to }, this.envelope(to, p, contact))
     const relays = contact ? await this.contactRelays(to) : await this.inboxRelaysFor(to)
     try {
       await Promise.any(pool.publish(relays, wrap))
@@ -2048,6 +2055,79 @@ class Session {
     }
   }
 
+  // --- strato post-quantistico (vedi pq.ts) ---
+
+  /** Chiavi ML-KEM degli altri, imparate dai loro messaggi (campo pqk). */
+  private kems = new Map<string, string>()
+  /** "io>lui": l'altra persona ha già la mia chiave ML-KEM (mi scrive già cifrato). */
+  private knowsMine = new Set<string>()
+  private kxAt = new Map<string, number>()
+
+  /** La mia chiave che parla con `to` (profilo per i contatti, di sessione per il resto) e la sua coppia ML-KEM. */
+  private myKem(contact: boolean) {
+    if (contact) {
+      const pk = vaultPub()
+      const seed = vaultKemSeed()
+      return pk && seed ? { pk, keys: kemFor(pk, seed) } : null
+    }
+    return this.pk ? { pk: this.pk, keys: kemFor(this.pk) } : null
+  }
+
+  private peerKem(pk: string): string | undefined {
+    return this.kems.get(pk) ?? this.state.convs[pk]?.kem ?? getContact(pk)?.k
+  }
+
+  private learnKem(from: string, k: string, contact: boolean) {
+    if (this.peerKem(from) === k && this.kems.get(from) === k) return
+    this.kems.set(from, k)
+    const c = this.state.convs[from]
+    if (c && !c.group && c.kem !== k) this.setConv({ ...c, kem: k }) // resta con la chat salvata
+    const ct = contact ? getContact(from) : undefined
+    if (ct && ct.k !== k) setContact(from, { n: ct.n, k })
+  }
+
+  /**
+   * Contenuto della busta: con la chiave ML-KEM dell'altra persona, il messaggio cifrato una seconda
+   * volta ({t:'pq'}); senza, il formato di prima. Finché l'altra persona non mostra di avere la mia
+   * chiave ML-KEM, la allego (pqk).
+   */
+  private envelope(to: string, p: Payload, contact: boolean): string {
+    const me = this.myKem(contact)
+    if (!me) return encodePayload(p)
+    const adv = this.knowsMine.has(`${me.pk}>${to}`) ? {} : { pqk: pqB64(me.keys.publicKey) }
+    const peer = this.peerKem(to)
+    if (!peer) return JSON.stringify({ app: APP_TAG, ...p, ...adv })
+    const { c, x } = pqSeal(encodePayload(p), me.pk, to, peer)
+    return JSON.stringify({ app: APP_TAG, t: 'pq', c, x, ...adv })
+  }
+
+  /** Apre il contenuto di una busta (anche lo strato post-quantistico) e impara la chiave ML-KEM allegata. */
+  private openContent(content: string, from: string, contact: boolean): Payload | null {
+    let o: Record<string, unknown>
+    try {
+      o = JSON.parse(content)
+    } catch {
+      return null
+    }
+    if (!o || typeof o !== 'object' || o.app !== APP_TAG) return null
+    if (isB64Len(o.pqk, KEM_PK_BYTES)) this.learnKem(from, o.pqk, contact)
+    if (o.t !== 'pq') return decodePayload(content)
+    const me = this.myKem(contact)
+    if (!me || !isB64Len(o.c, KEM_CT_BYTES) || typeof o.x !== 'string') return null
+    const plain = pqOpen(o.c, o.x, from, me.pk, me.keys)
+    if (plain == null) {
+      // Ha una mia chiave ML-KEM vecchia (es. stessa identità su un altro dispositivo): gli mando quella giusta.
+      this.knowsMine.delete(`${me.pk}>${from}`)
+      if (Date.now() - (this.kxAt.get(from) ?? 0) > 60_000) {
+        this.kxAt.set(from, Date.now())
+        void this.send(from, { t: 'kx' })
+      }
+      return null
+    }
+    this.knowsMine.add(`${me.pk}>${from}`)
+    return decodePayload(plain)
+  }
+
   /** Segnale effimero (non salvato dai relay): stesse chiavi e stessi relay dei messaggi. */
   private async sendEphemeral(to: string, p: Payload): Promise<boolean> {
     if (!this.pool || !this.sk) return false
@@ -2055,7 +2135,7 @@ class Session {
     const contact = !!c?.contact
     const sk = contact ? vaultKey() : this.sk
     if (!sk || c?.secret) return false
-    const wrap = ephemeralWrap(encodePayload(p), sk, to)
+    const wrap = ephemeralWrap(this.envelope(to, p, contact), sk, to)
     const relays = contact ? await this.contactRelays(to) : await this.inboxRelaysFor(to)
     try {
       await Promise.any(this.pool.publish(relays, wrap))
@@ -2287,6 +2367,9 @@ class Session {
   // --- stato conversazioni ---
   private setConv(c: Conv) {
     const was = this.state.convs[c.pubkey]?.status
+    // Chiave ML-KEM arrivata prima della chat (es. con la richiesta): resta con la chat salvata.
+    const kem = this.kems.get(c.pubkey)
+    if (kem && !c.group && c.kem !== kem) c = { ...c, kem }
     this.set({ convs: { ...this.state.convs, [c.pubkey]: c } })
     // Chat appena attiva: dico all'altra persona cosa sa fare il mio dispositivo (es. ricevere cartelle).
     if (c.status === 'active' && was !== 'active' && !c.group && !c.biz && !c.secret && this.state.mode !== 'shop') {
@@ -2480,7 +2563,7 @@ class Session {
       if (this.state.convs[p.sid] || this.secrets.has(p.sid) || this.secretEnded.has(p.sid)) return
       const waiting = Object.values(this.state.convs).filter((c) => c.secret?.peer === from && c.status === 'incoming')
       if (waiting.length >= 2) return
-      this.secrets.set(p.sid, { sid: p.sid, peer: from, mine: false, offer: { ec: p.ec, rsa: p.rsa }, early: [], queue: Promise.resolve() })
+      this.secrets.set(p.sid, { sid: p.sid, peer: from, mine: false, offer: { ec: p.ec, kem: p.kem }, early: [], queue: Promise.resolve() })
       this.setConv({
         pubkey: p.sid, status: 'incoming', profile: parent.profile, messages: [], unread: 1, updatedAt: Date.now(),
         secret: { peer: from, mine: false },
@@ -2593,7 +2676,9 @@ class Session {
     const pk = vaultPub()
     const c = this.state.convs[pubkey]
     if (!pk || !this.cardable(c)) return false
-    if (!(await this.send(pubkey, { t: 'card', pk, n: this.myNick() }))) {
+    const seed = vaultKemSeed()
+    const k = seed ? pqB64(kemFor(pk, seed).publicKey) : undefined
+    if (!(await this.send(pubkey, { t: 'card', pk, n: this.myNick(), ...(k ? { k } : {}) }))) {
       this.failNotice(pubkey)
       return false
     }
@@ -2602,13 +2687,13 @@ class Session {
     return true
   }
 
-  private onCard(from: string, pk: string, n: string) {
+  private onCard(from: string, pk: string, n: string, k?: string) {
     const c = this.state.convs[from]
     if (!this.cardable(c) || pk === vaultPub()) return
-    if (c.card?.pk === pk) return
-    this.updateConv(from, { card: { pk, n } })
-    // Già tra i contatti: si aggiorna solo il nome.
-    if (isContact(pk)) setContact(pk, { n })
+    if (c.card?.pk === pk && c.card.k === k) return
+    this.updateConv(from, { card: { pk, n, ...(k ? { k } : {}) } })
+    // Già tra i contatti: si aggiornano solo nome e chiave.
+    if (isContact(pk)) return void setContact(pk, { n, k })
     this.pushMsg(from, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().contacts.got(c.profile.nick) })
   }
 
@@ -2616,7 +2701,7 @@ class Session {
   saveCard(pubkey: string) {
     const card = this.state.convs[pubkey]?.card
     if (!card) return
-    setContact(card.pk, { n: card.n })
+    setContact(card.pk, { n: card.n, k: card.k })
     this.pushMsg(pubkey, { id: localId(), at: Date.now(), from: 'system', kind: 'text', text: tr().contacts.saved(card.n) })
   }
 

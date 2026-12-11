@@ -1,6 +1,7 @@
 import { CALL_CONNECT_MS, CALL_GATHER_MS, CALL_GATHER_STUN_MS, CALL_RING_MS } from './config'
 import type { CallEndReason, Payload } from './protocol'
 import { VideoAdapter, type VideoQuality } from './adapt'
+import { e2eeConfig, MediaCrypt, mediaE2ee, newMediaKey, preferVp8 } from './e2ee'
 import { freshTrack, getUserMediaPreferred, setDevicePref, type DeviceKind } from './media'
 
 /**
@@ -40,6 +41,8 @@ export type CallState = {
   /** Qualità del video inviato, regolata sulla connessione (vedi adapt.ts). */
   quality?: VideoQuality
   kbps?: number
+  /** Fotogrammi cifrati anche da noi (sopra DTLS): resistente ai computer quantistici. */
+  e2ee?: boolean
   /** Sto condividendo lo schermo. */
   screen?: boolean
   /** L'altra persona sta condividendo lo schermo. */
@@ -100,6 +103,10 @@ export class Calls {
   private send: Send
   private stunList: () => string[]
   private screenTrack: MediaStreamTrack | null = null
+  /** Chiavi dei fotogrammi: la mia (ciò che mando) e quella dell'altra persona (vedi e2ee.ts). */
+  private myKey: string | undefined
+  private peerKey: string | undefined
+  private crypt: MediaCrypt | null = null
 
   constructor(send: Send, stunList: () => string[]) {
     this.send = send
@@ -123,7 +130,7 @@ export class Calls {
 
   // --- connessione ---
   private createPc(stun: boolean) {
-    const pc = new RTCPeerConnection({ iceServers: stun ? pickStun(this.stunList()) : [] })
+    const pc = new RTCPeerConnection({ iceServers: stun ? pickStun(this.stunList()) : [], ...e2eeConfig() })
     if (this.state?.video) {
       this.adapter = new VideoAdapter(pc, ({ quality, kbps }) => {
         const st = this.state
@@ -169,6 +176,8 @@ export class Calls {
     this.adapter = null
     this.pc?.close()
     this.pc = null
+    this.crypt?.close()
+    this.crypt = null
     this.offerSdp = null
   }
 
@@ -229,14 +238,20 @@ export class Calls {
     if (this.getState()?.cid !== cid) return local.getTracks().forEach((t) => t.stop())
     this.applyMute(local)
     this.set({ local })
+    this.myKey = newMediaKey()
+    this.peerKey = undefined
     const pc = this.createPc(stun)
     local.getTracks().forEach((t) => pc.addTrack(t, local))
     // Chiamata solo voce: un canale video vuoto fin dall'inizio, per poter condividere lo schermo senza rinegoziare.
     if (!video) pc.addTransceiver('video', { direction: 'sendrecv' })
+    if (this.myKey) {
+      preferVp8(pc)
+      this.crypt = new MediaCrypt(pc) // le chiavi arrivano con la risposta
+    }
     await pc.setLocalDescription(await pc.createOffer())
     const sdp = await gather(pc, stun ? CALL_GATHER_STUN_MS : CALL_GATHER_MS)
     if (this.getState()?.cid !== cid) return
-    const ok = await this.send(peer, { t: 'call', cid, video, stun, sdp, ...(re ? { re } : {}) })
+    const ok = await this.send(peer, { t: 'call', cid, video, stun, sdp, ...(re ? { re } : {}), ...(this.myKey ? { k: this.myKey } : {}) })
     if (!ok) return this.fail('unreachable')
     if (re) return this.armConnectTimeout() // l'altra persona aveva già risposto: niente squillo
     clearTimeout(this.timer)
@@ -266,15 +281,23 @@ export class Calls {
     if (this.getState()?.cid !== cid) return local.getTracks().forEach((t) => t.stop())
     this.applyMute(local)
     this.set({ local })
+    // Cifratura dei fotogrammi solo se la sappiamo fare entrambi.
+    this.myKey = this.peerKey && mediaE2ee() ? newMediaKey() : undefined
     const pc = this.createPc(stun)
     await pc.setRemoteDescription({ type: 'offer', sdp: this.offerSdp })
     local.getTracks().forEach((t) => pc.addTrack(t, local))
     // Canale video vuoto di una chiamata solo voce: lo si apre anche in uscita (schermo).
     for (const t of pc.getTransceivers()) if (t.receiver.track.kind === 'video' && !t.sender.track) t.direction = 'sendrecv'
+    if (this.myKey) {
+      preferVp8(pc)
+      this.crypt = new MediaCrypt(pc)
+      this.crypt.setKeys(this.myKey, this.peerKey)
+      this.set({ e2ee: true })
+    }
     await pc.setLocalDescription(await pc.createAnswer())
     const sdp = await gather(pc, stun ? CALL_GATHER_STUN_MS : CALL_GATHER_MS)
     if (this.getState()?.cid !== cid) return
-    if (!(await this.send(peer, { t: 'call-ans', cid, sdp }))) return this.fail('unreachable')
+    if (!(await this.send(peer, { t: 'call-ans', cid, sdp, ...(this.myKey ? { k: this.myKey } : {}) }))) return this.fail('unreachable')
     this.armConnectTimeout()
   }
 
@@ -433,6 +456,7 @@ export class Calls {
       // Nuovo tentativo con STUN della chiamata che ho già accettato: si accetta da soli.
       this.cleanup()
       this.offerSdp = p.sdp
+      this.peerKey = p.k
       this.set({ cid: p.cid, stun: true, phase: 'incoming', local: undefined, remote: undefined })
       return void this.accept()
     }
@@ -443,6 +467,7 @@ export class Calls {
       }
       clearTimeout(this.closeTimer)
       this.offerSdp = p.sdp
+      this.peerKey = p.k
       this.state = null
       this.set({
         cid: p.cid, peer: from, video: p.video, dir: 'in', stun: p.stun, phase: 'incoming',
@@ -466,7 +491,9 @@ export class Calls {
       // Risposta alla chiamata, o al nuovo tentativo con STUN (già in "connecting").
       if (st.dir !== 'out' || !this.pc || this.pc.signalingState !== 'have-local-offer') return
       if (st.phase !== 'outgoing' && st.phase !== 'connecting') return
-      this.set({ phase: 'connecting' })
+      this.peerKey = p.k
+      this.crypt?.setKeys(this.myKey, this.peerKey) // senza la sua chiave: fotogrammi come prima
+      this.set({ phase: 'connecting', e2ee: !!(this.myKey && this.peerKey) })
       this.pc
         .setRemoteDescription({ type: 'answer', sdp: p.sdp })
         .then(() => this.armConnectTimeout())
