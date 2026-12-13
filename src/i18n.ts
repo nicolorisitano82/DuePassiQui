@@ -880,6 +880,7 @@ const it = {
     pause: 'Pausa',
   },
   files: {
+    attach: 'Allega',
     sendFile: 'File di qualsiasi dimensione',
     sendFolder: 'Cartella intera',
     hint: 'Va diretto da telefono a telefono, senza server: entrambi con l’app aperta.',
@@ -2041,6 +2042,7 @@ const en: Dict = {
   files: {
     sendFile: 'File of any size',
     sendFolder: 'Whole folder',
+    attach: 'Attach',
     hint: 'Goes straight from device to device, no server: both need the app open.',
     files: (n: number) => (n === 1 ? '1 file' : `${n} files`),
     waiting: 'Waiting for them to accept…',

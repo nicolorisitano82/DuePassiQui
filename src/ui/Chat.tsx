@@ -17,7 +17,7 @@ import { useGroupCall } from './GroupCallScreen'
 import { WaitScene } from '../three/WaitScene'
 import { useSite } from './site'
 import {
-  IconAlert, IconBack, IconCamera, IconCheck, IconClock, IconDoubleCheck, IconFlame, IconGroup, IconLock, IconMore, IconPhone, IconPin, IconSend, IconVideo,
+  IconAlert, IconBack, IconCamera, IconCheck, IconClock, IconDoubleCheck, IconFlame, IconGroup, IconLock, IconMore, IconPhone, IconPin, IconClip, IconSend, IconVideo,
 } from './icons'
 import { Badge, ConvBadge, useIsOnline, Tags, convPreview, lastMessage, memberNick, pendingElsewhere, useSession, useTick } from './common'
 import { MAX_GROUP_MEMBERS } from '../lib/config'
@@ -539,10 +539,10 @@ export function Chat({ pubkey, back, openChat, goTab, wide = false }: ChatProps)
             type="button"
             className="icon"
             onClick={() => (setPicked(null), setGifOpen(false), setAttach((a) => (a ? null : 'menu')))}
-            title={t.meet.title}
-            aria-label={t.meet.title}
+            title={t.files.attach}
+            aria-label={t.files.attach}
           >
-            <IconPin />
+            <IconClip />
           </button>
           {filesOk && (
             <>
